@@ -116,6 +116,10 @@ export function resolveUserIdentityToken(
       cookies.openid_access_token;
 
     if (!oidcToken) {
+      const secret = assertionSecret || process.env.BPBATAM_LOCAL_ASSERTION_SECRET;
+      if (secret && user.openidId) {
+        return createLocalAssertionToken(user, secret);
+      }
       throw new OnboardingServiceError('OIDC_TOKEN_REQUIRED', 401);
     }
 

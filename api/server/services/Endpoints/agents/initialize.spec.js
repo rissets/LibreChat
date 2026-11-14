@@ -970,6 +970,102 @@ describe('initializeClient — processAgent ACL gate', () => {
     ]);
   });
 
+  it.each([true, false])(
+    'keeps hidden skill reads and edits usable only after a successful manual prime: manual=%s',
+    async (manual) => {
+      const { skill } = await createSkill({
+        name: 'teach',
+        description: 'Teaching instructions.',
+        body: '---\nname: teach\ndescription: Teaching instructions.\ndisable-model-invocation: true\n---\n# Teaching instructions\n',
+        frontmatter: { 'disable-model-invocation': true },
+        author: testUser._id,
+        authorName: 'Test User',
+      });
+      await AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: testUser._id,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.SKILL,
+        resourceId: skill._id,
+        permBits: PermissionBits.VIEW | PermissionBits.EDIT,
+        grantedBy: testUser._id,
+      });
+      const endpointOption = makeEndpointOption();
+      endpointOption.agent = Promise.resolve({
+        id: PRIMARY_ID,
+        name: 'Primary',
+        provider: 'openai',
+        model: 'gpt-4',
+        tools: [],
+        skills_enabled: true,
+      });
+      mockInitializeAgent.mockImplementation(async (params) => ({
+        ...makePrimaryConfig([]),
+        accessibleSkillIds: params.accessibleSkillIds,
+        skillAuthoringAvailable: params.skillAuthoringAvailable,
+        fileAuthoringToolNames: new Set(['create_file', 'edit_file']),
+        activeSkillNames: new Set(['teach']),
+      }));
+      mockLoadToolsForExecution.mockResolvedValue({ loadedTools: [], configurable: {} });
+      const req = makeReq();
+      req.config.endpoints.agents = { capabilities: ['skills'] };
+      await initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption,
+      });
+      await agentClientArgs.primeInvokedSkills([
+        {
+          role: 'assistant',
+          content: [{
+            type: 'tool_call',
+            tool_call: {
+              id: manual ? 'call_manual_skill_previous_0' : 'call_autonomous',
+              name: 'skill',
+              args: JSON.stringify({ skillName: 'teach' }),
+              output: manual
+                ? 'Skill "teach" loaded. Follow the instructions below.'
+                : 'Error: Skill "teach" cannot be invoked by the model',
+            },
+          }],
+        },
+      ]);
+      const { createToolExecuteHandler } = require('@librechat/api');
+      const handler = createToolExecuteHandler(capturedToolExecuteOptions);
+      const results = await new Promise((resolve, reject) => {
+        handler.handle('on_tool_execute', {
+          agentId: PRIMARY_ID,
+          toolCalls: [
+            { id: 'read-teach', name: 'read_file', args: { path: 'teach/SKILL.md' } },
+            {
+              id: 'edit-teach',
+              name: 'edit_file',
+              args: {
+                path: 'skills/teach/SKILL.md',
+                old_text: '# Teaching instructions',
+                new_text: '# Teaching instructions updated',
+              },
+            },
+          ],
+          resolve,
+          reject,
+        });
+      });
+      expect(results[0].status).toBe(manual ? 'success' : 'error');
+      if (manual) {
+        expect(results[0].content).toContain('Teaching instructions');
+      } else {
+        expect(results[0].errorMessage).toContain('cannot be invoked by the model');
+      }
+      expect(results[1].status).toBe(manual ? 'success' : 'error');
+      if (!manual) {
+        expect(results[1].errorMessage).toContain('cannot be authored by the model');
+      }
+      expect(skill.disableModelInvocation).toBe(true);
+    },
+  );
+
   it('does not enable skill authoring for VIEW-only shared skills', async () => {
     const { skill } = await createSkill({
       name: 'shared-view-only',

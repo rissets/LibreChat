@@ -241,6 +241,12 @@ export async function initializeCustom(
     endpointConfig.headers = undefined;
     endpointConfig.provider = undefined;
     endpointConfig.directEndpoint = undefined;
+    // Managed accounting admits Chat Completions; web search runs as a BPChat tool.
+    endpointConfig.dropParams = [
+      ...(endpointConfig.dropParams ?? []),
+      'useResponsesApi',
+      'web_search',
+    ];
     const configuredCap = Number(endpointConfig.addParams?.maxTokens ?? 8192);
     const defaultCap = Number.isFinite(configuredCap) && configuredCap > 0 ? configuredCap : 8192;
     const requestedCap = model_parameters?.max_tokens ?? model_parameters?.maxTokens;

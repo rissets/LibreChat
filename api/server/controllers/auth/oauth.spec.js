@@ -8,12 +8,16 @@ const mockSendOpenIDAuthResponse = jest.fn();
 const mockGetLogStores = jest.fn();
 const mockCheckBan = jest.fn();
 const mockGenerateToken = jest.fn();
+const mockUpdateUser = jest.fn();
+const mockGatewayConfig = jest.fn();
+const mockCreateOnboardingGateway = jest.fn();
+const mockRedirectToAuthFailure = jest.fn();
+const mockShouldUseSecureCookie = jest.fn(() => false);
 const mockLogger = { info: jest.fn(), error: jest.fn() };
-
 jest.mock('librechat-data-provider', () => ({
   CacheKeys: { ADMIN_OAUTH_EXCHANGE: 'admin-oauth-exchange' },
+  ErrorTypes: { AUTH_FAILED: 'auth_failed' },
 }));
-
 jest.mock('@librechat/data-schemas', () => ({
   logger: mockLogger,
   DEFAULT_SESSION_EXPIRY: 60000,
@@ -24,6 +28,10 @@ jest.mock('@librechat/api', () => ({
   getAdminPanelUrl: (...args) => mockGetAdminPanelUrl(...args),
   isAdminPanelRedirect: (...args) => mockIsAdminPanelRedirect(...args),
   generateAdminExchangeCode: (...args) => mockGenerateAdminExchangeCode(...args),
+  gatewayConfig: (...args) => mockGatewayConfig(...args),
+  createOnboardingGateway: (...args) => mockCreateOnboardingGateway(...args),
+  redirectToAuthFailure: (...args) => mockRedirectToAuthFailure(...args),
+  shouldUseSecureCookie: (...args) => mockShouldUseSecureCookie(...args),
 }));
 
 jest.mock('~/server/services/PermissionService', () => ({
@@ -51,6 +59,7 @@ jest.mock('~/server/middleware', () => ({
 
 jest.mock('~/models', () => ({
   generateToken: (...args) => mockGenerateToken(...args),
+  updateUser: (...args) => mockUpdateUser(...args),
 }));
 
 const { createOAuthHandler } = require('./oauth');
@@ -76,6 +85,7 @@ function buildRes() {
   return {
     headersSent: false,
     redirect: jest.fn(),
+    cookie: jest.fn(),
   };
 }
 
@@ -96,8 +106,10 @@ describe('createOAuthHandler', () => {
     mockGenerateToken.mockResolvedValue('jwt-token');
     mockGenerateAdminExchangeCode.mockResolvedValue('exchange-code');
     mockSendOpenIDAuthResponse.mockResolvedValue('app-token');
+    mockGatewayConfig.mockReturnValue(null);
+    mockUpdateUser.mockResolvedValue({});
+    mockRedirectToAuthFailure.mockImplementation((res) => res.redirect('http://localhost:3080/login?error=auth_failed'));
   });
-
   afterAll(() => {
     process.env = ORIGINAL_ENV;
   });
@@ -169,12 +181,61 @@ describe('createOAuthHandler', () => {
       existingRefreshToken: 'openid-refresh-token',
       openidSubject: undefined,
       openidIssuer: undefined,
-      discardSessionTokens: true,
+      discardSessionTokens: false,
       req,
       res,
     });
     expect(res.redirect).toHaveBeenCalledWith('http://localhost:3080');
   });
+  it('pre-provisions and syncs Control Panel user during OpenID login when gatewayConfig is active', async () => {
+    mockGatewayConfig.mockReturnValue({ endpoint: 'P0Router' });
+    const mockGetProfile = jest.fn().mockResolvedValue({
+      onboarding_completed: false,
+      department_id: null,
+      department_name: null,
+    });
+    mockCreateOnboardingGateway.mockReturnValue({ getProfile: mockGetProfile });
+
+    mockIsAdminPanelRedirect.mockReturnValue(false);
+    const handler = createOAuthHandler('http://localhost:3080');
+    const req = buildReq();
+    const res = buildRes();
+    const next = jest.fn();
+
+    await handler(req, res, next);
+
+    expect(mockGetProfile).toHaveBeenCalledWith(req);
+    expect(mockUpdateUser).toHaveBeenCalledWith('user-123', {
+      onboardingCompleted: false,
+      departmentId: null,
+      departmentName: null,
+    });
+    expect(req.user.onboardingCompleted).toBe(false);
+    expect(mockSetAuthTokens).toHaveBeenCalledWith('user-123', res, null, req);
+    expect(res.redirect).toHaveBeenCalledWith('http://localhost:3080');
+  });
+
+  it('fails closed and refuses session when Control Panel user provisioning fails', async () => {
+    mockGatewayConfig.mockReturnValue({ endpoint: 'P0Router' });
+    const mockGetProfile = jest.fn().mockRejectedValue(new Error('CP provisioning error'));
+    mockCreateOnboardingGateway.mockReturnValue({ getProfile: mockGetProfile });
+
+    mockIsAdminPanelRedirect.mockReturnValue(false);
+    const handler = createOAuthHandler('http://localhost:3080');
+    const req = buildReq();
+    const res = buildRes();
+    const next = jest.fn();
+
+    await handler(req, res, next);
+
+    expect(mockGetProfile).toHaveBeenCalledWith(req);
+    expect(mockSetAuthTokens).not.toHaveBeenCalled();
+    expect(mockSendOpenIDAuthResponse).not.toHaveBeenCalled();
+    expect(mockRedirectToAuthFailure).toHaveBeenCalledWith(res, expect.objectContaining({
+      authFailedError: 'auth_failed',
+    }));
+  });
+
 
   it('forwards the refresh token from req.authInfo for non-openid admin providers', async () => {
     const handler = createOAuthHandler('http://admin.example.com/auth/google/callback');

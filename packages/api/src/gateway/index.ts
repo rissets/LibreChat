@@ -447,10 +447,20 @@ export function createGatewayBridge(
         return;
       }
       if (req.method === 'GET' && req.path === '/users' && roles.includes('bp:lc-read')) {
+        const { subject, issuer } = req.query;
+        const identityLookup = subject !== undefined || issuer !== undefined;
+        if (
+          identityLookup &&
+          (typeof subject !== 'string' || !subject.trim() || subject.length > 255 ||
+            typeof issuer !== 'string' || !issuer.trim() || issuer.length > 2048)
+        ) {
+          res.status(422).json({ code: 'INVALID_IDENTITY_LOOKUP' });
+          return;
+        }
         const users = await deps.findUsers(
-          {},
+          identityLookup ? { openidId: subject, openidIssuer: issuer } : {},
           '_id name email role provider openidId openidIssuer',
-          { limit: 200 },
+          { limit: identityLookup ? 2 : 200 },
         );
         res.json({
           users: users.map((u) => ({

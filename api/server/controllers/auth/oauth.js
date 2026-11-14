@@ -1,18 +1,21 @@
-const { CacheKeys } = require('librechat-data-provider');
+const { CacheKeys, ErrorTypes } = require('librechat-data-provider');
 const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
 const {
   isEnabled,
   getAdminPanelUrl,
   isAdminPanelRedirect,
   generateAdminExchangeCode,
+  gatewayConfig,
+  createOnboardingGateway,
+  redirectToAuthFailure,
+  shouldUseSecureCookie,
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { setAuthTokens } = require('~/server/services/AuthService');
 const { sendOpenIDAuthResponse } = require('~/server/services/OpenIDRefreshRecovery');
 const getLogStores = require('~/cache/getLogStores');
 const { checkBan } = require('~/server/middleware');
-const { generateToken } = require('~/models');
-
+const { generateToken, updateUser } = require('~/models');
 const domains = {
   client: process.env.DOMAIN_CLIENT,
   server: process.env.DOMAIN_SERVER,
@@ -70,6 +73,36 @@ function createOAuthHandler(redirectUri = domains.client) {
         return res.redirect(callbackUrl.toString());
       }
 
+      /** Pre-provision and synchronize Control Panel user in managed gateway mode */
+      const c = gatewayConfig();
+      if (c && req.user && req.user.provider === 'openid') {
+        try {
+          const onboardingGateway = createOnboardingGateway({ config: () => c });
+          const profile = await onboardingGateway.getProfile(req);
+          if (profile) {
+            const isCompleted = Boolean(profile.onboarding_completed);
+            const updatePayload = {
+              onboardingCompleted: isCompleted,
+              departmentId: profile.department_id || null,
+              departmentName: profile.department_name || null,
+            };
+            if (isCompleted) {
+              updatePayload.onboardingCompletedAt = new Date();
+            }
+            await updateUser(req.user._id, updatePayload);
+            req.user.onboardingCompleted = isCompleted;
+            req.user.departmentId = profile.department_id || null;
+            req.user.departmentName = profile.department_name || null;
+          }
+        } catch (provErr) {
+          logger.error('[OAuth] Failed to provision or sync Control Panel user during login:', provErr);
+          return redirectToAuthFailure(res, {
+            clientDomain: domains.client,
+            authFailedError: ErrorTypes?.AUTH_FAILED ?? 'auth_failed',
+          });
+        }
+      }
+
       /** Standard OAuth flow - set cookies and redirect */
       if (
         req.user &&
@@ -83,10 +116,19 @@ function createOAuthHandler(redirectUri = domains.client) {
           existingRefreshToken: req.user.tokenset.refresh_token,
           openidSubject: req.user.openidId,
           openidIssuer: req.user.openidIssuer,
-          discardSessionTokens: true,
+          discardSessionTokens: false,
           req,
           res,
         });
+        if (req.user.tokenset?.id_token) {
+          const isSecure = shouldUseSecureCookie();
+          res.cookie('openid_id_token', req.user.tokenset.id_token, {
+            httpOnly: true,
+            sameSite: 'lax',
+            secure: isSecure,
+            path: '/',
+          });
+        }
       } else {
         await setAuthTokens(req.user._id, res, null, req);
         if (
@@ -94,6 +136,15 @@ function createOAuthHandler(redirectUri = domains.client) {
           isEnabled(process.env.OPENID_USE_END_SESSION_ENDPOINT)
         ) {
           req.session.openidLogoutIdToken = req.user.tokenset?.id_token;
+        }
+        if (req.user.provider === 'openid' && req.user.tokenset?.id_token) {
+          const isSecure = shouldUseSecureCookie();
+          res.cookie('openid_id_token', req.user.tokenset.id_token, {
+            httpOnly: true,
+            sameSite: 'lax',
+            secure: isSecure,
+            path: '/',
+          });
         }
       }
       res.redirect(redirectUri);

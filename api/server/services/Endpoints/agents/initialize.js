@@ -1962,8 +1962,8 @@ const initializeClientWithProvider = async ({
     },
   );
   const handlePrimeInvokedSkills = skillsCapabilityEnabled
-    ? (payload, skillNames) =>
-        primeInvokedSkillsForProfiles({
+    ? async (payload, skillNames) => {
+        const result = await primeInvokedSkillsForProfiles({
           req,
           payload,
           skillNames,
@@ -1971,7 +1971,35 @@ const initializeClientWithProvider = async ({
           accessibleSkillIds,
           executionProfiles: codeExecutionProfiles,
           ...getSkillToolDeps(),
-        })
+        });
+        // Only successful user-selected primes may retain the model-invocation exception.
+        const manualNames = new Set();
+        for (const message of payload ?? []) {
+          if (message.role !== 'assistant' || !Array.isArray(message.content)) {
+            continue;
+          }
+          for (const part of message.content) {
+            const call = part?.type === 'tool_call' ? part.tool_call : undefined;
+            if (call?.name !== 'skill' || !call.id?.startsWith('call_manual_skill_')) {
+              continue;
+            }
+            for (const skill of result.skillManifest ?? []) {
+              if (call.output === `Skill "${skill.name}" loaded. Follow the instructions below.`) {
+                manualNames.add(skill.name);
+              }
+            }
+          }
+        }
+        for (const ctx of agentToolContexts.values()) {
+          const scopedIds = new Set((ctx.accessibleSkillIds ?? []).map(String));
+          for (const skill of result.skillManifest ?? []) {
+            if (manualNames.has(skill.name) && scopedIds.has(skill.id)) {
+              ctx.skillPrimedIdsByName[skill.name] ??= skill.id;
+            }
+          }
+        }
+        return result;
+      }
     : undefined;
 
   /** Per-agent resolved endpoint token config, keyed by agent id. Built from

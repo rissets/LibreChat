@@ -2,7 +2,7 @@ const { z } = require('zod');
 const { load } = require('js-yaml');
 const fs = require('fs').promises;
 const { nanoid } = require('nanoid');
-const { logger } = require('@librechat/data-schemas');
+const { logger, ResourceCapabilityMap } = require('@librechat/data-schemas');
 const {
   refreshS3Url,
   explicitExpansionHandler,
@@ -82,6 +82,7 @@ const {
   findAccessibleResources,
   hasPublicPermission,
   grantPermission,
+  checkPermission,
 } = require('~/server/services/PermissionService');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
@@ -114,6 +115,101 @@ const getSafeModelParameters = (modelParameters) => {
   return typeof useResponsesApi === 'boolean' ? { useResponsesApi } : {};
 };
 const hasEditBit = (permission) => (permission & PermissionBits.EDIT) === PermissionBits.EDIT;
+
+// Deliberately separate from the basic GET projection: custom provider options may hold secrets.
+const viewerModelParameterKeys = [
+  'model',
+  'temperature',
+  'topP',
+  'topK',
+  'top_p',
+  'frequency_penalty',
+  'presence_penalty',
+  'maxOutputTokens',
+  'maxContextTokens',
+  'max_tokens',
+  'maxTokens',
+  'max_context_tokens',
+  'max_output_tokens',
+  'promptCache',
+  'promptCacheTtl',
+  'thinking',
+  'thinkingBudget',
+  'thinkingLevel',
+  'stream',
+  'imageDetail',
+  'reasoning_effort',
+  'reasoning_summary',
+  'reasoning_mode',
+  'reasoning_context',
+  'verbosity',
+  'useResponsesApi',
+  'effort',
+  'thinkingDisplay',
+  'web_search',
+  'url_context',
+  'disableStreaming',
+];
+const pickViewerScalars = (source, keys) => {
+  const result = {};
+  for (const key of keys) {
+    const value = source?.[key];
+    if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) {
+      result[key] = value;
+    }
+  }
+  return result;
+};
+
+const presentAgentForViewer = (agent) => {
+  const response = pickViewerScalars(agent, [
+    'id',
+    'name',
+    'description',
+    'provider',
+    'model',
+    'instructions',
+    'additional_instructions',
+    'category',
+    'author',
+    'isPublic',
+    'version',
+    'skills_enabled',
+    'skills_scope',
+    'skill_authoring_enabled',
+    'end_after_tools',
+    'hide_sequential_outputs',
+    'stateful_code_sessions',
+    'stateful_code_environment',
+    'repositoryInstructions',
+    'artifacts',
+    'recursion_limit',
+    'memory_scope',
+  ]);
+  response._id = agent._id;
+  response.createdAt = agent.createdAt;
+  response.updatedAt = agent.updatedAt;
+  response.model_parameters = pickViewerScalars(agent.model_parameters, viewerModelParameterKeys);
+  for (const key of ['tools', 'skills', 'conversation_starters']) {
+    if (Array.isArray(agent[key])) {
+      response[key] = agent[key].filter((value) => typeof value === 'string');
+    }
+  }
+  for (const [key, fields] of [
+    ['avatar', ['filepath', 'source']],
+    ['support_contact', ['name', 'email']],
+    ['owner_contact', ['name']],
+  ]) {
+    if (agent[key] != null) {
+      response[key] = pickViewerScalars(agent[key], fields);
+    }
+  }
+  if (agent.instructionsPrompt !== undefined) {
+    response.instructionsPrompt = agent.instructionsPrompt;
+  }
+  response.isEditable = false;
+  return response;
+};
 
 const blockFilteredActionContent = (req, res, actions) => {
   const filters = req.config?.filters;
@@ -995,12 +1091,27 @@ const getAgentHandler = async (req, res, expandProperties = false) => {
       return res.status(200).json(responseAgent);
     }
 
-    // EDIT permission: Full agent details including sensitive configuration
+    let isEditable = false;
+    try {
+      isEditable =
+        (await hasCapability(req.user, ResourceCapabilityMap[ResourceType.AGENT])) ||
+        (await checkPermission({
+          userId: author,
+          role: req.user.role,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent._id,
+          requiredPermission: PermissionBits.EDIT,
+        }));
+    } catch {
+      logger.warn('[/Agents/:id] Edit authority lookup failed; returning read-only configuration');
+    }
+
+    // Linked prompts retain their independent ACL, including in read-only configuration.
     const presentedAgent = await instructionsPromptAccess.presentForEditor({
       user: req.user,
       agent,
     });
-    return res.status(200).json(presentedAgent);
+    return res.status(200).json(isEditable ? presentedAgent : presentAgentForViewer(presentedAgent));
   } catch (error) {
     logger.error('[/Agents/:id] Error retrieving agent', error);
     res.status(500).json({ error: error.message });

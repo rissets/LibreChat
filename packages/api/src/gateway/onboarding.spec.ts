@@ -155,6 +155,31 @@ describe('onboarding gateway service', () => {
       expect(decoded.sub).toBe('local-123');
       expect(decoded.iss).toBe('bpchat-local');
     });
+    it('falls back to local assertion for openid user when OIDC token is missing and assertion secret is set', () => {
+      const req = {
+        headers: {},
+        cookies: {},
+      } as unknown as Request;
+
+      const token = resolveUserIdentityToken(
+        req,
+        {
+          provider: 'openid',
+          id: 'mongo-u1',
+          openidId: 'sub-openid-123',
+          openidIssuer: 'https://issuer.test',
+          email: 'openid@test.com',
+          name: 'OpenID User',
+        },
+        secret,
+      );
+
+      const decoded = jwt.verify(token, secret) as Record<string, unknown>;
+      expect(decoded.sub).toBe('mongo-u1');
+      expect(decoded.openid_sub).toBe('sub-openid-123');
+      expect(decoded.openid_iss).toBe('https://issuer.test');
+    });
+
 
     it('does NOT fallback to JWT_SECRET when BPBATAM_LOCAL_ASSERTION_SECRET is unset', () => {
       const originalAssertionSecret = process.env.BPBATAM_LOCAL_ASSERTION_SECRET;

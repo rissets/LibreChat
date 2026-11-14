@@ -4928,9 +4928,8 @@ async function handleReadFileCall(
    * Bypass the gate for primed names so this stays usable end-to-end for
    * both prime sources.
    *
-   * Sticky-primed skills (manually or model-invoked in prior turns) are not
-   * yet in this exception list — that's a known limitation tracked for
-   * a follow-up. Same-turn priming is the load-bearing path.
+   * Historical manual primes are restored into this map after the current
+   * request re-resolves their bodies and checks each agent's skill scope.
    */
   if (skill.disableModelInvocation === true && !isPrimedThisTurn) {
     return {

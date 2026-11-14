@@ -26,6 +26,9 @@ let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
 let mockAgentSelectAgentQueryData: Agent | undefined;
 let mockUserRole = 'USER';
 let mockHasPermission = true;
+let mockCanView = true;
+let mockPermissionsLoading = false;
+const mockSelectAgent = jest.fn();
 let mockAgentPanelContext = {
   activePanel: 'builder',
   agentsConfig: { allowedProviders: [] as string[] },
@@ -117,15 +120,19 @@ jest.mock('~/utils', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useSelectAgent: () => ({ onSelect: jest.fn() }),
+  useSelectAgent: () => ({ onSelect: mockSelectAgent }),
   useLocalize: () => (key: string) => key,
   useAuthContext: () => ({ user: { id: 'user-123', role: mockUserRole } }),
 }));
 
 jest.mock('~/hooks/useResourcePermissions', () => ({
   useResourcePermissions: () => ({
-    hasPermission: jest.fn(() => mockHasPermission),
-    isLoading: false,
+    hasPermission: jest.fn((permission: number) =>
+      permission === jest.requireActual('librechat-data-provider').PermissionBits.VIEW
+        ? mockCanView
+        : mockHasPermission,
+    ),
+    isLoading: mockPermissionsLoading,
   }),
 }));
 
@@ -229,7 +236,7 @@ jest.mock('react-hook-form', () => {
 });
 
 // Import after mocks
-import { dataService } from 'librechat-data-provider';
+import { dataService, MemoryScope, SkillsScope } from 'librechat-data-provider';
 import { useGetAgentByIdQuery, useGetExpandedAgentByIdQuery } from '~/data-provider';
 import AgentPanel from './AgentPanel';
 
@@ -240,6 +247,11 @@ jest.mock('~/data-provider', () => {
     ...actual,
     useGetAgentByIdQuery: jest.fn(),
     useGetExpandedAgentByIdQuery: jest.fn(),
+    useSkillsInfiniteQuery: () => ({
+      data: { pages: [{ skills: [{ _id: 'skill-123', name: 'Legal review' }] }] },
+      isLoading: false,
+      hasNextPage: false,
+    }),
     useUpdateAgentMutation: actual.useUpdateAgentMutation,
   };
 });
@@ -327,6 +339,8 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
     mockAgentSelectAgentQueryData = undefined;
     mockUserRole = 'USER';
     mockHasPermission = true;
+    mockCanView = true;
+    mockPermissionsLoading = false;
     mockFormDefaults = {};
     mockModelsQuery = {
       data: { openai: ['gpt-4'] },
@@ -345,6 +359,138 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
   });
 
   describe('AgentPanel', () => {
+    it('shows accessible member configuration without editor controls or update submissions', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+      mockHasPermission = false;
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Shared department agent',
+        description: 'Department assistant',
+        isEditable: false,
+        instructions: 'Inline system instructions',
+        additional_instructions: 'Additional guidance',
+        category: 'Support',
+        tools: ['web_search'],
+        skills: ['skill-123'],
+        conversation_starters: ['How can I help?'],
+        model_parameters: { temperature: 0.5 } as Agent['model_parameters'],
+        skills_enabled: true,
+        skills_scope: SkillsScope.selected,
+        stateful_code_sessions: false,
+        memory_scope: MemoryScope.agent,
+        support_contact: { name: 'Help desk', email: 'help@example.com' },
+        owner_contact: { name: 'Department owner' },
+      });
+      const view = render(<AgentPanel />, { wrapper: createWrapper() });
+      expect(view.getByRole('region', { name: 'com_agents_readonly_config' })).toBeTruthy();
+      for (const text of [
+        'Shared department agent',
+        'Department assistant',
+        'Additional guidance',
+        'com_ui_web_search',
+        'Legal review',
+        'How can I help?',
+        'Temperature',
+        '0.5',
+        'com_ui_stateful_sessions',
+        'Department owner',
+      ]) {
+        expect(view.getAllByText(text).length).toBeGreaterThan(0);
+      }
+      expect(view.queryByTestId('save-agent-button')).toBeNull();
+      expect(view.queryByText('Agent Config - ready')).toBeNull();
+      expect(view.container.querySelector('input, textarea')).toBeNull();
+      expect(useGetExpandedAgentByIdQuery).toHaveBeenCalledWith(
+        'agent-123',
+        expect.objectContaining({ enabled: true }),
+      );
+      fireEvent.click(view.getByRole('button', { name: 'com_ui_select_agent' }));
+      expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
+      fireEvent.submit(view.container.querySelector('form')!);
+      await act(async () => { mockFormSubmitHandler?.(); });
+      expect(mockUpdateAgent).not.toHaveBeenCalled();
+      expect(dataService.createAgent).not.toHaveBeenCalled();
+      fireEvent.click(view.getByRole('button', { name: 'com_ui_create_new_agent' }));
+      expect(mockAgentPanelContext.setCurrentAgentId).toHaveBeenCalledWith(undefined);
+    });
+
+    it('keeps ACL editors on the existing editable form', () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, { name: 'Editable agent' });
+      const view = render(<AgentPanel />, { wrapper: createWrapper() });
+      expect(view.getByText('Agent Config - ready')).toBeTruthy();
+      expect(view.getByTestId('save-agent-button')).toBeTruthy();
+      expect(view.queryByRole('region', { name: 'com_agents_readonly_config' })).toBeNull();
+    });
+
+    it('loads viewer configuration without falling back to the basic agent instructions', () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockHasPermission = false;
+      mockAgentQuery(mockUseGetAgentByIdQuery, { instructions: 'Basic projection text' });
+      (useGetExpandedAgentByIdQuery as jest.Mock).mockReturnValue({
+        data: undefined,
+        isInitialLoading: true,
+        isError: false,
+      });
+      const view = render(<AgentPanel />, { wrapper: createWrapper() });
+      expect(view.getByText('Loading...')).toBeTruthy();
+      expect(view.queryByText('Basic projection text')).toBeNull();
+      expect(view.queryByTestId('save-agent-button')).toBeNull();
+    });
+
+    it('does not expose linked prompt metadata or stale inline text to a viewer', () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockHasPermission = false;
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        isEditable: false,
+        instructions: 'Stale private prompt text',
+        instructionsPrompt: { source: 'native', restricted: true },
+      });
+      const view = render(<AgentPanel />, { wrapper: createWrapper() });
+      expect(view.getAllByText('com_agents_readonly_prompt_restricted').length).toBeGreaterThan(0);
+      expect(view.queryByText('Stale private prompt text')).toBeNull();
+    });
+
+    it.each(['denied', 'failed', 'switching', 'permissions-loading'])(
+      'withholds cached configuration when %s',
+      (state) => {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockHasPermission = false;
+        mockAgentQuery(mockUseGetAgentByIdQuery, {
+          name: 'Cached private configuration',
+          isEditable: false,
+          instructions: 'Cached private instructions',
+        });
+        const view = render(<AgentPanel />, { wrapper: createWrapper() });
+        expect(view.getAllByText('Cached private instructions').length).toBeGreaterThan(0);
+        const refetch = jest.fn();
+        if (state === 'denied') {
+          mockCanView = false;
+        } else if (state === 'permissions-loading') {
+          mockPermissionsLoading = true;
+        } else if (state === 'switching') {
+          mockAgentPanelContext = { ...mockAgentPanelContext, agent_id: 'agent-other' };
+        } else {
+          (useGetExpandedAgentByIdQuery as jest.Mock).mockReturnValue({
+            data: createMockAgent({
+              name: 'Cached private configuration',
+              instructions: 'Cached private instructions',
+              isEditable: false,
+            }),
+            isError: true,
+            refetch,
+          });
+        }
+        view.rerender(<AgentPanel />);
+        expect(view.queryByRole('region', { name: 'com_agents_readonly_config' })).toBeNull();
+        expect(view.queryByText('Cached private instructions')).toBeNull();
+        expect(view.queryByTestId('save-agent-button')).toBeNull();
+        if (state === 'failed') {
+          fireEvent.click(view.getByRole('button', { name: 'com_ui_retry' }));
+          expect(refetch).toHaveBeenCalledTimes(1);
+        }
+      },
+    );
+
     it('restores saved defaults from the current model catalogue', async () => {
       const { mockUseGetAgentByIdQuery } = setupMocks();
       mockAgentQuery(mockUseGetAgentByIdQuery, {});

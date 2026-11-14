@@ -9,7 +9,11 @@ import { mapEndpoints } from './endpoints';
 
 type TConvoSetup = Partial<TPreset> | Partial<TConversation>;
 
-type TDefaultEndpoint = { convoSetup: TConvoSetup; endpointsConfig: TEndpointsConfig };
+type TDefaultEndpoint = {
+  convoSetup: TConvoSetup;
+  endpointsConfig: TEndpointsConfig;
+  models?: Record<string, string[]>;
+};
 
 const getEndpointFromSetup = (
   convoSetup: TConvoSetup | null,
@@ -25,10 +29,24 @@ const getEndpointFromSetup = (
   return null;
 };
 
-const getEndpointFromLocalStorage = (endpointsConfig: TEndpointsConfig) => {
+const getEndpointFromLocalStorage = (
+  endpointsConfig: TEndpointsConfig,
+  models?: Record<string, string[]>,
+) => {
   try {
     const { lastConversationSetup } = getLocalStorageItems();
     const { endpoint } = lastConversationSetup ?? { endpoint: null };
+    if (
+      models &&
+      endpoint &&
+      !(models[endpoint]?.length) &&
+      !lastConversationSetup?.model &&
+      !lastConversationSetup?.agent_id &&
+      !lastConversationSetup?.assistant_id &&
+      !lastConversationSetup?.spec
+    ) {
+      return null;
+    }
     const isDefaultConfig = Object.values(endpointsConfig ?? {}).every((value) => !value);
 
     if (isDefaultConfig && endpoint) {
@@ -46,19 +64,23 @@ const getEndpointFromLocalStorage = (endpointsConfig: TEndpointsConfig) => {
   }
 };
 
-const getDefinedEndpoint = (endpointsConfig: TEndpointsConfig) => {
+const getDefinedEndpoint = (endpointsConfig: TEndpointsConfig, models?: Record<string, string[]>) => {
   const endpoints = mapEndpoints(endpointsConfig);
-  return endpoints.find((e) => Object.hasOwn(endpointsConfig ?? {}, e));
+  return (
+    (models && endpoints.find((e) => (models[e]?.length ?? 0) > 0)) ||
+    endpoints.find((e) => Object.hasOwn(endpointsConfig ?? {}, e))
+  );
 };
 
 const getDefaultEndpoint = ({
   convoSetup,
   endpointsConfig,
+  models,
 }: TDefaultEndpoint): EModelEndpoint | undefined => {
   return (
     getEndpointFromSetup(convoSetup, endpointsConfig) ||
-    getEndpointFromLocalStorage(endpointsConfig) ||
-    getDefinedEndpoint(endpointsConfig)
+    getEndpointFromLocalStorage(endpointsConfig, models) ||
+    getDefinedEndpoint(endpointsConfig, models)
   );
 };
 

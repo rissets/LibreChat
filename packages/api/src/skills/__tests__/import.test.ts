@@ -1,5 +1,7 @@
 import JSZip from 'jszip';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMethods, createModels } from '@librechat/data-schemas';
 import { FileSources } from 'librechat-data-provider';
 
 import type { ISkill, ISkillFile, CreateSkillResult } from '@librechat/data-schemas';
@@ -1585,5 +1587,53 @@ describe('createImportHandler', () => {
     expect(deps.createSkill).not.toHaveBeenCalled();
     expect(deps.saveBuffer).not.toHaveBeenCalled();
     expect(deps.upsertSkillFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('imported skill invocation policy persistence', () => {
+  let mongo: MongoMemoryServer;
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create();
+    await mongoose.connect(mongo.getUri());
+    createModels(mongoose);
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await mongo.stop();
+  });
+
+  it.each(['md', 'zip'])('preserves author policy after %s import', async (extension) => {
+    const db = createMethods(mongoose);
+    const deps = mockImportDeps();
+    deps.createSkill = db.createSkill;
+    deps.getSkillById = db.getSkillById;
+    const content = [
+      '---',
+      `name: import-policy-${extension}`,
+      'description: Imported skill policy regression.',
+      'disable-model-invocation: true',
+      'user-invocable: false',
+      'allowed-tools:',
+      '  - read_file',
+      '---',
+      '# Restricted instructions',
+    ].join('\n');
+    const zip = new JSZip().file('SKILL.md', content);
+    const req = extension === 'md'
+      ? mockMarkdownRequest(content, 'policy.md')
+      : mockZipRequest(await zip.generateAsync({ type: 'nodebuffer' }));
+    const res = mockResponse();
+
+    await createImportHandler(deps)(req, res);
+
+    expect(res.statusCode).toBe(201);
+    const stored = await mongoose.connection.collection('skills').findOne({
+      name: `import-policy-${extension}`,
+    });
+    expect(stored?.disableModelInvocation).toBe(true);
+    expect(stored?.userInvocable).toBe(false);
+    expect(stored?.allowedTools).toEqual(['read_file']);
   });
 });

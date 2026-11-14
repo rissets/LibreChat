@@ -64,17 +64,17 @@ router.get(
 );
 
 /**
- * Retrieves full agent details including sensitive configuration (EDIT permission required).
- * Returns complete agent data for editing/configuration purposes.
+ * Retrieves agent configuration (VIEW permission required).
+ * Viewers receive allowlisted configuration; editors retain full agent details.
  * @route GET /agents/:id/expanded
  * @param {string} req.params.id - Agent identifier.
- * @returns {Agent} 200 - Full agent details - application/json
+ * @returns {Agent} 200 - Agent configuration - application/json
  */
 router.get(
   '/:id/expanded',
   checkAgentAccess,
   canAccessAgentResource({
-    requiredPermission: PermissionBits.EDIT,
+    requiredPermission: PermissionBits.VIEW,
     resourceIdParam: 'id',
   }),
   (req, res) => v1.getAgent(req, res, true), // Expanded version

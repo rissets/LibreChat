@@ -152,7 +152,7 @@ export const useGetAgentByIdQuery = (
 };
 
 /**
- * Hook for retrieving full agent details including sensitive configuration (EDIT permission)
+ * Hook for agent configuration: full editor details for EDIT, safe read-only fields for VIEW.
  */
 export const useGetExpandedAgentByIdQuery = (
   agent_id: string,

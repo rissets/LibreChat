@@ -29,6 +29,7 @@ import { synthesizeBackgroundToolOptions } from '~/agents/background';
 import { mergeSynthesizedToolOptions } from '~/agents/selection';
 import { synthesizeIntentToolOptions } from '~/agents/intent';
 import { getCustomEndpointConfig } from '~/app/config';
+import { gatewayConfig } from '~/gateway/config';
 
 const { mcp_all, mcp_delimiter } = Constants;
 type ModelParametersWithPromptPrefix = AgentModelParameters & { promptPrefix?: string | null };
@@ -169,7 +170,14 @@ export async function loadEphemeralAgent(
   if (ephemeralAgent?.file_search === true || modelSpec?.fileSearch === true) {
     tools.push(Tools.file_search);
   }
-  if (ephemeralAgent?.web_search === true || modelSpec?.webSearch === true) {
+  if (
+    ephemeralAgent?.web_search === true ||
+    modelSpec?.webSearch === true ||
+    (!isMeetingTurn &&
+      gatewayConfig()?.endpoint === endpoint &&
+      model_parameters.web_search === true &&
+      ephemeralAgent?.web_search !== false)
+  ) {
     tools.push(Tools.web_search);
   }
   if (ephemeralAgent?.memory === true || modelSpec?.memory === true) {

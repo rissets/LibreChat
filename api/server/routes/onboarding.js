@@ -16,6 +16,27 @@ router.use(requireJwtAuth);
 router.get('/profile', async (req, res) => {
   try {
     const profile = await gateway.getProfile(req);
+    const userId = req.user?.id || req.user?._id?.toString?.();
+    if (userId && profile) {
+      const isCompleted = Boolean(profile.onboarding_completed);
+      if (
+        req.user.onboardingCompleted !== isCompleted ||
+        req.user.departmentId !== (profile.department_id || null)
+      ) {
+        const updatePayload = {
+          onboardingCompleted: isCompleted,
+          departmentId: profile.department_id || null,
+          departmentName: profile.department_name || null,
+        };
+        if (isCompleted && !req.user.onboardingCompletedAt) {
+          updatePayload.onboardingCompletedAt = new Date();
+        }
+        await updateUser(userId, updatePayload);
+        req.user.onboardingCompleted = isCompleted;
+        req.user.departmentId = profile.department_id || null;
+        req.user.departmentName = profile.department_name || null;
+      }
+    }
     res.status(200).json(profile);
   } catch (error) {
     if (error instanceof OnboardingServiceError) {

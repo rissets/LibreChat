@@ -44,7 +44,7 @@ import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useSelectAgent, useLocalize, useAuthContext } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
-import ResetApprovals from '~/components/Agents/ResetApprovals';
+import ReadOnlyAgentConfig from './ReadOnlyAgentConfig';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
@@ -496,19 +496,42 @@ export default function AgentPanel() {
    *  the editor for a linked agent even without ACL EDIT on it. */
   const hasEditorAccess = canEdit || user?.role === SystemRoles.ADMIN;
 
-  const expandedAgentQuery = useGetExpandedAgentByIdQuery(current_agent_id ?? '', {
-    enabled: !isEphemeralAgent(current_agent_id) && hasEditorAccess && !permissionsLoading,
-  });
-
-  const agentQuery =
-    hasEditorAccess && expandedAgentQuery.data ? expandedAgentQuery : basicAgentQuery;
-
   const isPersistedAgent = Boolean(current_agent_id) && !isEphemeralAgent(current_agent_id);
+  const hasViewAccess = hasPermission(PermissionBits.VIEW) || hasEditorAccess;
+  const canReadConfig =
+    isPersistedAgent &&
+    basicAgentQuery.data?.id === current_agent_id &&
+    !basicAgentQuery.isError &&
+    hasViewAccess &&
+    !permissionsLoading;
+  const expandedAgentQuery = useGetExpandedAgentByIdQuery(current_agent_id ?? '', {
+    enabled: canReadConfig,
+    refetchOnMount: 'always',
+  });
+  const expandedMatchesSelection = expandedAgentQuery.data?.id === current_agent_id;
+  const agentQuery =
+    canReadConfig &&
+    expandedMatchesSelection &&
+    !expandedAgentQuery.isError &&
+    (hasEditorAccess || expandedAgentQuery.data?.isEditable === false)
+      ? expandedAgentQuery
+      : basicAgentQuery;
+  const readOnlyAgent =
+    canReadConfig &&
+    expandedMatchesSelection &&
+    !expandedAgentQuery.isError &&
+    expandedAgentQuery.data?.isEditable === false
+      ? expandedAgentQuery.data
+      : undefined;
   /** `instructionsPrompt` only ever arrives on the expanded query. A persisted,
    *  editable agent stays in a disabled loading (or error) state here until that
    *  query resolves, instead of briefly reading a linked agent as unlinked. */
   let instructionsPromptStatus: InstructionsPromptStatus = 'ready';
-  if (isPersistedAgent && hasEditorAccess && !expandedAgentQuery.data) {
+  if (
+    isPersistedAgent &&
+    hasEditorAccess &&
+    (!expandedMatchesSelection || expandedAgentQuery.isError)
+  ) {
     instructionsPromptStatus = expandedAgentQuery.isError ? 'error' : 'loading';
   }
   const retryInstructionsPrompt = useCallback(() => {
@@ -850,6 +873,17 @@ export default function AgentPanel() {
 
   const onSubmit = useCallback(
     async (data: AgentForm) => {
+      if (
+        isPersistedAgent &&
+        (!hasEditorAccess ||
+          permissionsLoading ||
+          basicAgentQuery.isError ||
+          basicAgentQuery.data?.id !== current_agent_id ||
+          agent_id !== current_agent_id ||
+          expandedAgentQuery.data?.isEditable === false)
+      ) {
+        return;
+      }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
       /** A persisted agent whose expanded query hasn't resolved (or failed) carries no
@@ -945,6 +979,13 @@ export default function AgentPanel() {
     },
     [
       agent_id,
+      isPersistedAgent,
+      hasEditorAccess,
+      permissionsLoading,
+      expandedAgentQuery.data?.isEditable,
+      basicAgentQuery.data?.id,
+      basicAgentQuery.isError,
+      current_agent_id,
       create,
       dirtyFields,
       endpointsConfig,
@@ -961,18 +1002,31 @@ export default function AgentPanel() {
   );
 
   const handleSelectAgent = useCallback(() => {
-    if (agent_id) {
-      onSelectAgent(agent_id);
+    if (canReadConfig && current_agent_id) {
+      onSelectAgent(current_agent_id);
     }
-  }, [agent_id, onSelectAgent]);
+  }, [canReadConfig, current_agent_id, onSelectAgent]);
 
   const canEditAgent = useMemo(() => {
-    if (!agentQuery.data?.id) {
+    if (!isPersistedAgent) {
       return true;
     }
-
-    return hasEditorAccess;
-  }, [agentQuery.data?.id, hasEditorAccess]);
+    return (
+      hasEditorAccess &&
+      !permissionsLoading &&
+      !basicAgentQuery.isError &&
+      basicAgentQuery.data?.id === current_agent_id &&
+      expandedAgentQuery.data?.isEditable !== false
+    );
+  }, [
+    isPersistedAgent,
+    hasEditorAccess,
+    permissionsLoading,
+    basicAgentQuery.isError,
+    basicAgentQuery.data?.id,
+    current_agent_id,
+    expandedAgentQuery.data?.isEditable,
+  ]);
 
   return (
     <FormProvider {...methods}>
@@ -993,7 +1047,7 @@ export default function AgentPanel() {
                 instructionsPromptReady={instructionsPromptStatus === 'ready'}
               />
             </div>
-            {agent_id && (
+            {(agent_id || isPersistedAgent) && (
               <div className="flex w-full gap-2">
                 <Button
                   type="button"
@@ -1010,8 +1064,9 @@ export default function AgentPanel() {
                   {localize('com_ui_create_new_agent')}
                 </Button>
                 <Button
+                  type="button"
                   variant="submit"
-                  disabled={isEphemeralAgent(agent_id) || agentQuery.isInitialLoading}
+                  disabled={!canReadConfig}
                   onClick={(e) => {
                     e.preventDefault();
                     handleSelectAgent();
@@ -1023,18 +1078,40 @@ export default function AgentPanel() {
               </div>
             )}
           </div>
-          {agentQuery.isInitialLoading && <AgentPanelSkeleton />}
-          {!canEditAgent && !agentQuery.isInitialLoading && (
-            <div className="flex h-[30vh] w-full items-center justify-center">
-              <div className="text-center">
-                <h2 className="text-text-primary m-2 text-xl font-semibold">
+          {(agentQuery.isInitialLoading ||
+            (isPersistedAgent && permissionsLoading) ||
+            (isPersistedAgent &&
+              basicAgentQuery.data?.id !== current_agent_id &&
+              !basicAgentQuery.isError) ||
+            (!canEditAgent && canReadConfig && !readOnlyAgent && !expandedAgentQuery.isError)) && (
+            <AgentPanelSkeleton />
+          )}
+          {!canEditAgent && readOnlyAgent && <ReadOnlyAgentConfig agent={readOnlyAgent} />}
+          {!canEditAgent &&
+            isPersistedAgent &&
+            !permissionsLoading &&
+            !basicAgentQuery.isInitialLoading &&
+            (!hasViewAccess || basicAgentQuery.isError || expandedAgentQuery.isError) && (
+              <div role="alert" className="space-y-3 py-6 text-sm text-text-secondary">
+                <h2 className="text-base font-semibold text-text-primary">
                   {localize('com_agents_not_available')}
                 </h2>
-                <p className="text-text-secondary">{localize('com_agents_no_access')}</p>
-                {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
+                <p>{localize('com_agents_config_load_error')}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    if (canReadConfig) {
+                      expandedAgentQuery.refetch();
+                    } else {
+                      basicAgentQuery.refetch();
+                    }
+                  }}
+                >
+                  {localize('com_ui_retry')}
+                </Button>
               </div>
-            </div>
-          )}
+            )}
           {canEditAgent && !agentQuery.isInitialLoading && activePanel === Panel.model && (
             <ModelPanel
               models={models}

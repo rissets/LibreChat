@@ -1150,9 +1150,8 @@ export type Agent = {
    * serve consumers that only need the editable subset instead of issuing a second full
    * paginated walk under an EDIT-scoped cache key.
    *
-   * Set by the list endpoint only; single-agent responses omit it. Treat absence as unknown
-   * and fail open (`isEditable !== false`), never as `false`, since a client on an older
-   * server would otherwise see an empty list rather than too many rows.
+   * Set by the list endpoint and to `false` on read-only configuration responses.
+   * Absence is unknown, not an edit grant; consumers must check mutation authority separately.
    *
    * Reflects the caller's ACL grant. The `MANAGE_AGENTS` capability bypasses ACL on write,
    * so a capability holder can edit agents this flag reports as not editable.
