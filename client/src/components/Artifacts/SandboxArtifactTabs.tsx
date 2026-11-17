@@ -61,6 +61,7 @@ export default function SandboxArtifactTabs({
 
       <Tabs.Content value="preview" className="h-full w-full grow overflow-hidden" tabIndex={-1}>
         <ArtifactPreview
+          artifactId={artifact.id}
           files={previewFiles}
           fileKey={fileKey}
           template={template}

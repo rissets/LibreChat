@@ -232,7 +232,8 @@ export async function resolveManagedCredential(
   if (model != null && (typeof model !== 'string' || !models.includes(model)))
     throw new Error('MODEL_NOT_ASSIGNED');
   const destination = new URL(c.bridgeURL);
-  destination.pathname = '/v1';
+  const prefix = destination.pathname.replace(/\/api\/bpbatam\/?$/, '');
+  destination.pathname = prefix ? `${prefix}/api/v1` : '/v1';
   destination.search = '';
   destination.hash = '';
   return { key: result.key, models, baseURL: destination.toString().replace(/\/$/, '') };

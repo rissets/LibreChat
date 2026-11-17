@@ -115,19 +115,18 @@ class TTSService {
   openAIProvider(ttsSchema, input, voice) {
     const url = ttsSchema?.url || 'https://api.openai.com/v1/audio/speech';
 
-    if (
+    const resolvedVoice =
       ttsSchema?.voices &&
       ttsSchema.voices.length > 0 &&
       !ttsSchema.voices.includes(voice) &&
       !ttsSchema.voices.includes('ALL')
-    ) {
-      throw new Error(`Voice ${voice} is not available.`);
-    }
+        ? ttsSchema.voices[0]
+        : voice;
 
     const data = {
       input,
       model: ttsSchema?.model,
-      voice: ttsSchema?.voices && ttsSchema.voices.length > 0 ? voice : undefined,
+      voice: ttsSchema?.voices && ttsSchema.voices.length > 0 ? resolvedVoice : undefined,
       backend: ttsSchema?.backend,
     };
 

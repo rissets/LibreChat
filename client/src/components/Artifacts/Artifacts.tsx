@@ -417,9 +417,13 @@ export default function Artifacts() {
 
   const handleRefresh = () => {
     setIsRefreshing(true);
-    const client = previewRef.current?.getClient();
-    if (client) {
-      client.dispatch({ type: 'refresh' });
+    const frame = artifactContainerRef.current?.querySelector<HTMLIFrameElement>(
+      'iframe[data-artifact-path-preview]',
+    );
+    if (frame) {
+      frame.contentWindow?.postMessage({ type: 'artifact-preview' }, new URL(frame.src).origin);
+    } else {
+      previewRef.current?.getClient()?.dispatch({ type: 'refresh' });
     }
     setTimeout(() => setIsRefreshing(false), 750);
   };
