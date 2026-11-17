@@ -295,7 +295,8 @@ export function createOnboardingGateway(deps: {
         method: 'POST',
         headers,
         body: JSON.stringify({ department_id, ...(name ? { name } : {}) }),
-        signal: AbortSignal.timeout(15000),
+        // Completion waits for durable grant reconciliation and initial allocation, not just a read.
+        signal: AbortSignal.timeout(300000),
       });
 
       if (!response.ok) {

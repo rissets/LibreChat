@@ -321,6 +321,63 @@ describe('onboarding gateway service', () => {
       expect(profile.departments[0].id).toBe('dept-it');
     });
 
+    it('waits for onboarding grants and initial allocation before reporting success', async () => {
+      jest.useFakeTimers();
+      const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new Error('Onboarding request timed out')), milliseconds);
+        return controller.signal;
+      });
+      const completed = {
+        status: 'completed',
+        principal_id: 'slow-onboarding-user',
+        department_id: 'dept-it',
+        department_name: 'IT',
+        onboarding_completed: true,
+        review_status: 'pending',
+      };
+      const slowFetch: typeof fetch = async (url, options) => {
+        if (String(url).endsWith('/token')) {
+          return Response.json({ access_token: 'machine-jwt', expires_in: 0 });
+        }
+        const { promise, resolve, reject } = Promise.withResolvers<Response>();
+        const responseTimer = setTimeout(() => resolve(Response.json(completed)), 125000);
+        options?.signal?.addEventListener('abort', () => {
+          clearTimeout(responseTimer);
+          reject(options.signal?.reason);
+        });
+        return promise;
+      };
+      const gateway = createOnboardingGateway({
+        config: () => ({
+          fetch: slowFetch,
+          issuer: 'https://idp.test',
+          bridgeURL: 'http://router.test',
+          clientId: 'slow-onboarding-client',
+          clientSecret: 'secret',
+          endpoint: 'test',
+          audience: 'aud',
+          meetingURL: 'http://control-panel:8088/api/internal/meetings',
+        }),
+        assertionSecret: secret,
+      });
+      const req = {
+        headers: {},
+        cookies: {},
+        user: { id: 'slow-onboarding-user', provider: 'local', name: 'New User' },
+      } as unknown as Request;
+      try {
+        const outcome = gateway
+          .complete(req, { department_id: 'dept-it', name: 'New User' })
+          .then((data) => ({ data }), (error: unknown) => ({ error }));
+        await jest.advanceTimersByTimeAsync(125000);
+        expect(await outcome).toEqual({ data: completed });
+      } finally {
+        timeout.mockRestore();
+        jest.useRealTimers();
+      }
+    });
+
     it('rejects complete() with invalid department payload (422)', async () => {
       const gateway = createOnboardingGateway({ config: () => null });
       const req = { user: { id: 'u1' } } as unknown as Request;
