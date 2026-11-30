@@ -200,7 +200,11 @@ function Passkeys() {
               {localize('com_ui_passkeys')}
             </div>
           </OGDialogTitle>
-          <OGDialogDescription>{localize('com_ui_passkeys_description')}</OGDialogDescription>
+          <OGDialogDescription>
+            {localize(
+              isLocalAccount ? 'com_ui_passkeys_description' : 'com_ui_passkeys_identity_provider',
+            )}
+          </OGDialogDescription>
         </OGDialogHeader>
 
         <div className="mt-4">

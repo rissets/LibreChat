@@ -387,6 +387,8 @@ const initializeClientWithProvider = async ({
         modelsConfig,
         logViolation,
         agent: primaryAgent,
+        getUserById: db.getUserById,
+        checkPermission,
       });
       if (!validationResult.isValid) {
         throw new Error(validationResult.error?.message);
@@ -852,6 +854,8 @@ const initializeClientWithProvider = async ({
       loadCodeApiKey,
       updateFile: db.updateFile,
       getRoleByName: db.getRoleByName,
+      getUserById: db.getUserById,
+      checkPermission,
     },
   );
 
@@ -949,6 +953,8 @@ const initializeClientWithProvider = async ({
         loadCodeApiKey,
         updateFile: db.updateFile,
         getRoleByName: db.getRoleByName,
+        getUserById: db.getUserById,
+        checkPermission,
       },
       // The callback fires during BFS, before the helper prunes agents
       // whose edges end up filtered. Don't populate `agentConfigs` here —
@@ -963,6 +969,7 @@ const initializeClientWithProvider = async ({
       // `jest.mock('@librechat/api')` can override the initializer/validator.
       initializeAgent,
       validateAgentModel,
+      getUserById: db.getUserById,
     },
   );
 
@@ -1389,7 +1396,15 @@ const initializeClientWithProvider = async ({
       throw new Error(`You no longer have access to subagent ${agentId}.`);
     }
     const validation = await waitForAbort(
-      validateAgentModel({ req, res, agent, modelsConfig, logViolation }),
+      validateAgentModel({
+        req,
+        res,
+        agent,
+        modelsConfig,
+        logViolation,
+        getUserById: db.getUserById,
+        checkPermission,
+      }),
       context.signal,
     );
     throwIfAborted(context.signal);
@@ -1494,6 +1509,8 @@ const initializeClientWithProvider = async ({
             loadCodeApiKey,
             updateFile: db.updateFile,
             getRoleByName: db.getRoleByName,
+            getUserById: db.getUserById,
+            checkPermission,
           },
         ),
       ),

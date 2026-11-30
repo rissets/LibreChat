@@ -757,6 +757,28 @@ describe('createToolEndCallback', () => {
     },
   );
 
+  it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+    '%s saves display-only MCP images as attachments',
+    async (factoryName) => {
+      const { saveBase64Image } = require('~/server/services/Files/process');
+      const url = 'data:image/png;base64,aW1hZ2U=';
+      saveBase64Image.mockResolvedValue({ file_id: 'preview' });
+      const callback = require('../callbacks')[factoryName]({ req, res, artifactPromises });
+      const artifact = { content: [], imageAttachments: [{ type: 'image_url', image_url: { url } }] };
+
+      await callback(
+        { output: { name: 'test_mcp_image_visible', tool_call_id: 'call-image', artifact } },
+        { run_id: 'run456', thread_id: 'thread789', provider: 'digipod' },
+      );
+
+      expect(saveBase64Image).toHaveBeenCalledWith(url, expect.objectContaining({ req }));
+      expect(await Promise.all(artifactPromises)).toEqual([
+        expect.objectContaining({ file_id: 'preview', toolCallId: 'call-image' }),
+      ]);
+      expect(artifact.content).toEqual([]);
+    },
+  );
+
   describe('ui_resources artifact handling', () => {
     it('should process ui_resources artifact and return attachment when headers not sent', async () => {
       const toolEndCallback = createToolEndCallback({ req, res, artifactPromises });

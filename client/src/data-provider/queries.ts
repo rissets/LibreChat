@@ -648,6 +648,7 @@ export const useOnboardingProfileQuery = (
       refetchOnReconnect: false,
       refetchOnMount: true,
       staleTime: 30000,
+      retry: false,
       ...config,
     },
   );

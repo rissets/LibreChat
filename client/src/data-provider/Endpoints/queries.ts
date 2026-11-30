@@ -8,11 +8,14 @@ import store from '~/store';
 
 export const useGetEndpointsQuery = <TData = t.TEndpointsConfig>(
   config?: UseQueryOptions<t.TEndpointsConfig, unknown, TData>,
+  options?: { catalog?: 'all' },
 ): QueryObserverResult<TData> => {
   const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
+  const catalog = options?.catalog;
+  const queryKey = catalog === 'all' ? [QueryKeys.endpoints, catalog] : [QueryKeys.endpoints];
   return useQuery<t.TEndpointsConfig, unknown, TData>(
-    [QueryKeys.endpoints],
-    () => dataService.getAIEndpoints(),
+    queryKey,
+    () => dataService.getAIEndpoints(options),
     {
       staleTime: Infinity,
       refetchOnWindowFocus: false,

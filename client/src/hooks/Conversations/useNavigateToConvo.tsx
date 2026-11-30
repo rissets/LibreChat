@@ -264,7 +264,10 @@ const useNavigateToConvo = (index = 0) => {
       /* undefined/removed endpoint edge case */
       const modelsConfig = queryClient.getQueryData<TModelsConfig>([QueryKeys.models]);
       const defaultEndpoint =
-        isMeetingConvo && convo.endpoint && endpointsConfig?.[convo.endpoint]
+        isMeetingConvo &&
+        convo.endpoint &&
+        endpointsConfig?.[convo.endpoint] &&
+        (modelsConfig?.[convo.endpoint]?.some((m) => m !== 'batam-0.1') ?? false)
           ? convo.endpoint
           : getDefaultEndpoint({
               convoSetup: conversation,

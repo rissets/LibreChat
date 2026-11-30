@@ -29,17 +29,15 @@ function AgentSelect({
   createMutation,
   defaultStatefulCodeEnvironment,
   instructionsPromptReady = true,
+  validProviders,
 }: {
   selectedAgentId: string | null;
   agentQuery: QueryObserverResult<Agent>;
   setCurrentAgentId: React.Dispatch<React.SetStateAction<string | undefined>>;
   createMutation: UseMutationResult<Agent, Error, AgentCreateParams>;
   defaultStatefulCodeEnvironment: StatefulCodeEnvironment;
-  /** Whether `agentQuery.data` is the expanded agent (the only source of
-   * `instructionsPrompt`) rather than the basic projection, which never carries it.
-   * `false` keeps the form's existing instructions-source/-prompt values instead of
-   * reading a linked agent as unlinked while the expanded query is still loading. */
   instructionsPromptReady?: boolean;
+  validProviders?: string[];
 }) {
   const localize = useLocalize();
   const lastSelectedAgent = useRef<string | null>(null);
@@ -76,9 +74,17 @@ function AgentSelect({
   const resetAgentForm = useCallback(
     (fullAgent: Agent, preserveDirtyValues = false) => {
       const isGlobal = fullAgent.isPublic ?? false;
+      const invalidateLegacyProvider =
+        Boolean(startupConfig?.managedControlPlane) &&
+        fullAgent.isEditable !== false &&
+        validProviders != null &&
+        (!fullAgent.provider || !validProviders.includes(fullAgent.provider));
+      const resolvedProvider = invalidateLegacyProvider ? '' : fullAgent.provider;
+      const resolvedModel = invalidateLegacyProvider ? '' : fullAgent.model;
       const update = {
         ...fullAgent,
-        provider: createProviderOption(fullAgent.provider),
+        provider: createProviderOption(resolvedProvider),
+        model: resolvedModel,
         label: fullAgent.name ?? '',
         value: fullAgent.id || '',
         icon: isGlobal ? <EarthIcon className="icon-lg text-status-success" /> : null,
@@ -142,6 +148,9 @@ function AgentSelect({
       };
 
       Object.entries(fullAgent).forEach(([name, value]) => {
+        if (name === 'model' || name === 'provider') {
+          return;
+        }
         if (name === 'model_parameters') {
           formValues[name] = value;
           return;
@@ -233,7 +242,14 @@ function AgentSelect({
         setValue('tools', mergedDirtyTools, { shouldDirty: true });
       }
     },
-    [getValues, reset, setValue, instructionsPromptReady],
+    [
+      getValues,
+      reset,
+      setValue,
+      instructionsPromptReady,
+      startupConfig?.managedControlPlane,
+      validProviders,
+    ],
   );
 
   const onSelect = useCallback(

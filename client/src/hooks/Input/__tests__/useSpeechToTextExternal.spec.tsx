@@ -179,6 +179,18 @@ describe('useSpeechToTextExternal', () => {
     window.cancelAnimationFrame = originalCancelAnimationFrame;
   });
 
+  it('reports a device error when microphone permission is denied', async () => {
+    mockGetUserMedia.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
+    const { result } = setup();
+    await start(result.current.externalStartRecording);
+
+    expect(result.current.isListening).toBe(false);
+    expect(mockShowToast).toHaveBeenCalledWith({
+      message: 'Microphone is not available',
+      status: 'error',
+    });
+  });
+
   it('records with a mime type the browser reports as supported', async () => {
     FakeMediaRecorder.supportedType = 'audio/mp4';
     const { result } = setup();

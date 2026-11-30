@@ -53,6 +53,7 @@ const {
   checkInstructionsPromptWrite,
   applyInstructionsPromptUnset,
   instructionsContentForScan,
+  validateManagedAgentModelSelection,
 } = require('@librechat/api');
 const {
   Time,
@@ -853,6 +854,9 @@ const createAgentHandler = async (req, res) => {
     }
 
     applyAgentInferenceInput(agentData, undefined, req.config);
+    if (!(await validateManagedAgentModelSelection(req.user, agentData.provider, agentData.model))) {
+      return res.status(403).json({ error: 'MODEL_NOT_ASSIGNED' });
+    }
     const { id: userId, role: userRole } = req.user;
     agentData.id = `agent_${nanoid()}`;
     agentData.edges = replaceEdgeSourceId(agentData.edges, '', agentData.id);
@@ -1339,6 +1343,16 @@ const updateAgentHandler = async (req, res) => {
     }
 
     applyAgentInferenceInput(updateData, existingAgent, req.config);
+    if (
+      (updateData.provider !== undefined || updateData.model !== undefined) &&
+      !(await validateManagedAgentModelSelection(
+        req.user,
+        updateData.provider ?? existingAgent.provider,
+        updateData.model ?? existingAgent.model,
+      ))
+    ) {
+      return res.status(403).json({ error: 'MODEL_NOT_ASSIGNED' });
+    }
 
     const instructionsPromptError = await checkInstructionsPromptWrite({
       access: instructionsPromptAccess,
@@ -1552,6 +1566,9 @@ const duplicateAgentHandler = async (req, res) => {
         error: 'Agent not found',
         status: 'error',
       });
+    }
+    if (!(await validateManagedAgentModelSelection(req.user, agent.provider, agent.model))) {
+      return res.status(403).json({ error: 'MODEL_NOT_ASSIGNED' });
     }
 
     // The duplicate carries the source agent's link verbatim: no ACL VIEW, PROMPTS

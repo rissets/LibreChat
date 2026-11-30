@@ -62,7 +62,7 @@ function renderProvider(
   initialId = 'convo-badge-row',
   restoreDraft = false,
   initiallyOff = false,
-  endpoint = 'Rissets',
+  endpoint = 'HelloDigi',
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, cacheTime: 0 } },

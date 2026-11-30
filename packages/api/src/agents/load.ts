@@ -174,7 +174,8 @@ export async function loadEphemeralAgent(
     ephemeralAgent?.web_search === true ||
     modelSpec?.webSearch === true ||
     (!isMeetingTurn &&
-      gatewayConfig()?.endpoint === endpoint &&
+      Boolean(gatewayConfig()) &&
+      !isAgentsEndpoint(endpoint) &&
       model_parameters.web_search === true &&
       ephemeralAgent?.web_search !== false)
   ) {

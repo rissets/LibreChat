@@ -1081,11 +1081,11 @@ function createToolEndCallback({ req, res, artifactPromises, streamId = null, jo
       );
     }
 
-    if (output.artifact.content) {
-      /** @type {FormattedContent[]} */
-      const content = output.artifact.content;
-      for (let i = 0; i < content.length; i++) {
-        const part = content[i];
+    /** @type {FormattedContent[] | undefined} */
+    const imageContent = output.artifact.imageAttachments ?? output.artifact.content;
+    if (imageContent) {
+      for (let i = 0; i < imageContent.length; i++) {
+        const part = imageContent[i];
         if (!part) {
           continue;
         }
@@ -1447,11 +1447,11 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises })
       );
     }
 
-    if (output.artifact.content) {
-      /** @type {FormattedContent[]} */
-      const content = output.artifact.content;
-      for (let i = 0; i < content.length; i++) {
-        const part = content[i];
+    /** @type {FormattedContent[] | undefined} */
+    const imageContent = output.artifact.imageAttachments ?? output.artifact.content;
+    if (imageContent) {
+      for (let i = 0; i < imageContent.length; i++) {
+        const part = imageContent[i];
         if (!part) {
           continue;
         }

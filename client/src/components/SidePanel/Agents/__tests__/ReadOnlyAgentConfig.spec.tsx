@@ -19,7 +19,7 @@ const agent: Agent = {
   id: 'assigned-agent',
   name: 'Legal assistant',
   description: 'Department help',
-  provider: 'Rissets',
+  provider: 'HelloDigi',
   model: 'batam-0.1',
   avatar: null,
   created_at: 0,

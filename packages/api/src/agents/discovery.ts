@@ -179,6 +179,8 @@ export interface DiscoverConnectedAgentsDeps {
   initializeAgent?: typeof defaultInitializeAgent;
   /** Optional override for `validateAgentModel` (same DI rationale). */
   validateAgentModel?: typeof defaultValidateAgentModel;
+  /** Optional user lookup for admin-owned shared read-only agent model authorization. */
+  getUserById?: ValidateAgentModelParams['getUserById'];
 }
 
 export interface DiscoverConnectedAgentsResult {
@@ -247,6 +249,8 @@ async function initializeReferencedAgent(
       agent,
       modelsConfig: params.modelsConfig,
       logViolation: deps.logViolation,
+      getUserById: deps.getUserById ?? deps.db.getUserById,
+      checkPermission: deps.checkPermission,
     }),
     params.signal,
   );

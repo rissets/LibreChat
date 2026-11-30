@@ -2,6 +2,10 @@ import jwt from 'jsonwebtoken';
 import {
   resolveManagedCredential,
   managedSessionOptions,
+  managedModelCatalog,
+  resolveAdminAgentModelAuthorization,
+  isAuthorizedAdminAgentModel,
+  validateManagedAgentModelSelection,
   gatewayConfig,
   validateManagedJwtUser,
   canonicalLocalSubject,
@@ -74,7 +78,7 @@ describe('managed gateway boundary', () => {
       'PRINCIPAL_DISABLED',
     );
   });
-  it('requests global media offers only for media capabilities', async () => {
+  it('resolves RAG offers separately from global media offers', async () => {
     const user = {
       provider: 'openid',
       openidIssuer: 'https://idp.test/realms/test',
@@ -88,9 +92,17 @@ describe('managed gateway boundary', () => {
         subject: user.openidId,
         issuer: user.openidIssuer,
         key: 'user-key',
-        offers: url.includes('include_media=1')
-          ? [{ id: 'local-embed/model', capabilities: ['embedding'] }]
-          : [],
+        offers: url.includes('include_rag=1') && !url.includes('include_media=1')
+          ? [
+              { id: 'dgx/embed', capabilities: ['embedding'] },
+              { id: 'dgx/rerank', capabilities: ['rerank'] },
+            ]
+          : url.includes('include_media=1')
+            ? [
+                { id: 'local-embed/media-embed', capabilities: ['embedding'] },
+                { id: 'local-tts/media-tts', capabilities: ['tts'] },
+              ]
+            : [],
       });
     });
     const config = {
@@ -104,7 +116,13 @@ describe('managed gateway boundary', () => {
     };
     expect(
       (await resolveManagedCredential(user, 'P0Router', undefined, config, 'embedding'))?.models,
-    ).toEqual(['local-embed/model']);
+    ).toEqual(['dgx/embed']);
+    expect(
+      (await resolveManagedCredential(user, 'P0Router', undefined, config, 'rerank'))?.models,
+    ).toEqual(['dgx/rerank']);
+    expect(
+      (await resolveManagedCredential(user, 'P0Router', undefined, config, 'tts'))?.models,
+    ).toEqual(['local-tts/media-tts']);
     expect(
       (await resolveManagedCredential(user, 'P0Router', undefined, config, 'chat'))?.models,
     ).toEqual([]);
@@ -155,6 +173,9 @@ describe('managed gateway boundary', () => {
     const localSub = canonicalLocalSubject('local-user-id');
     const localUserConfig = {
       fetch: jest.fn(async (input: unknown) => {
+        if (String(input).endsWith('/token')) {
+          return Response.json({ access_token: 'local-svc-token', expires_in: 60 });
+        }
         if (String(input).includes('/resolve?subject=' + encodeURIComponent(localSub))) {
           return new Response(
             JSON.stringify({
@@ -269,4 +290,160 @@ it('admits only a bounded signed trigger on the verified workload route and rech
     fetchSpy.mockRestore();
     delete process.env.BPBATAM_GATEWAY_ENDPOINT;
   }
+});
+
+describe('dynamic LiteLLM providers and admin-created read-only agent authorization', () => {
+  const before = { ...process.env };
+  beforeEach(() => {
+    delete process.env.BPBATAM_GATEWAY_ENDPOINT;
+    Object.assign(process.env, {
+      BPBATAM_GATEWAY_ENABLED: 'true',
+      OPENID_ISSUER: 'https://idp.test/realms/dyn',
+      BPBATAM_BRIDGE_URL: 'https://gateway.test/api/bpbatam',
+      BPBATAM_LC_CLIENT_ID: 'dyn-client',
+      BPBATAM_LC_CLIENT_SECRET: 'dyn-secret',
+    });
+  });
+  afterEach(() => {
+    process.env = { ...before };
+    jest.restoreAllMocks();
+  });
+
+  it('enables managed mode via BPBATAM_GATEWAY_ENABLED without hardcoded endpoint name', () => {
+    const cfg = gatewayConfig();
+    expect(cfg).not.toBeNull();
+    expect(cfg?.endpoint).toBe('LiteLLM');
+  });
+
+  it('groups assigned chat models by LiteLLM provider for members and exposes full catalog for admin agents', async () => {
+    const member = {
+      id: 'm1',
+      role: 'USER',
+      provider: 'openid',
+      openidIssuer: 'https://idp.test/realms/dyn',
+      openidId: '00000000-0000-4000-8000-000000000010',
+    };
+    const admin = {
+      ...member,
+      id: 'a1',
+      role: 'ADMIN',
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/token')) {
+        return Response.json({ access_token: 'tok', expires_in: 300 });
+      }
+      if (url.includes('/admin/realms/')) {
+        return Response.json({ enabled: true });
+      }
+      if (url.includes('/offers')) {
+        return Response.json({
+          offers: [
+            { id: 'deepseek-v4.1-flash', provider: 'HelloDigi', capabilities: ['chat'] },
+            { id: 'gpt-4o', provider: 'OpenAI', capabilities: ['chat'] },
+            { id: 'batam-0.1', provider: 'LiteLLM', capabilities: ['chat'] },
+          ],
+        });
+      }
+      return Response.json({
+        subject: member.openidId,
+        issuer: member.openidIssuer,
+        key: 'sk-bp-member',
+        offers: [
+          { id: 'deepseek-v4.1-flash', provider: 'HelloDigi', capabilities: ['chat'] },
+          { id: 'batam-0.1', provider: 'LiteLLM', capabilities: ['chat'] },
+        ],
+      });
+    });
+
+    expect(await managedModelCatalog(member)).toEqual({
+      HelloDigi: ['deepseek-v4.1-flash'],
+      LiteLLM: ['batam-0.1'],
+    });
+    expect(await managedModelCatalog(member, { includeAllForAdmin: true })).toEqual({
+      HelloDigi: ['deepseek-v4.1-flash'],
+      LiteLLM: ['batam-0.1'],
+    });
+    expect(await managedModelCatalog(admin, { includeAllForAdmin: true })).toEqual({
+      HelloDigi: ['deepseek-v4.1-flash'],
+      OpenAI: ['gpt-4o'],
+      LiteLLM: ['batam-0.1'],
+    });
+    expect(await validateManagedAgentModelSelection(member, 'OpenAI', 'gpt-4o')).toBe(false);
+    expect(await validateManagedAgentModelSelection(member, 'HelloDigi', 'deepseek-v4.1-flash')).toBe(
+      true,
+    );
+    expect(await validateManagedAgentModelSelection(admin, 'OpenAI', 'gpt-4o')).toBe(true);
+  });
+
+  it('authorizes unassigned published models ONLY for read-only admin-created agents, never member-owned or editable agents', async () => {
+    const member = {
+      id: 'member-oid',
+      role: 'USER',
+      provider: 'openid',
+      openidIssuer: 'https://idp.test/realms/dyn',
+      openidId: '00000000-0000-4000-8000-000000000011',
+    };
+    jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/token')) {
+        return Response.json({ access_token: 'tok', expires_in: 300 });
+      }
+      if (url.includes('/offers')) {
+        return Response.json({
+          offers: [{ id: 'gpt-4o', provider: 'OpenAI', capabilities: ['chat'] }],
+        });
+      }
+      return Response.json({});
+    });
+
+    // Member's own agent -> denied
+    expect(
+      await resolveAdminAgentModelAuthorization({
+        user: member,
+        agent: {
+          _id: 'ag-1',
+          id: 'agent_1',
+          author: 'member-oid',
+          provider: 'OpenAI',
+          model: 'gpt-4o',
+        },
+        getUserById: async () => ({ role: 'ADMIN' }),
+        checkPermission: async () => false,
+      }),
+    ).toBe(false);
+
+    // Editable by member -> denied
+    expect(
+      await resolveAdminAgentModelAuthorization({
+        user: member,
+        agent: {
+          _id: 'ag-2',
+          id: 'agent_2',
+          author: 'admin-oid',
+          provider: 'OpenAI',
+          model: 'gpt-4o',
+        },
+        getUserById: async () => ({ role: 'ADMIN' }),
+        checkPermission: async () => true,
+      }),
+    ).toBe(false);
+
+    // Created by ADMIN and read-only for member -> authorized
+    expect(
+      await resolveAdminAgentModelAuthorization({
+        user: member,
+        agent: {
+          _id: 'ag-3',
+          id: 'agent_3',
+          author: 'admin-oid',
+          provider: 'OpenAI',
+          model: 'gpt-4o',
+        },
+        getUserById: async () => ({ role: 'ADMIN' }),
+        checkPermission: async () => false,
+      }),
+    ).toBe(true);
+    expect(isAuthorizedAdminAgentModel(member, 'OpenAI', 'gpt-4o')).toBe(true);
+  });
 });

@@ -96,7 +96,11 @@ function SocialLoginRender({
             <OpenIDIcon />
           )
         }
-        label={startupConfig.openidLabel}
+        label={
+          startupConfig.openidLabel === 'Email dan kata sandi BP Batam'
+            ? localize('com_auth_bpbatam_local_login')
+            : startupConfig.openidLabel
+        }
         id="openid"
       />
     ),

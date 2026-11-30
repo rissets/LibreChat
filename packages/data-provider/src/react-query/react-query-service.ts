@@ -178,8 +178,11 @@ export const useRevokeAllUserKeysMutation = (): UseMutationResult<unknown> => {
 
 export const useGetModelsQuery = (
   config?: UseQueryOptions<t.TModelsConfig>,
+  options?: { catalog?: 'all' },
 ): QueryObserverResult<t.TModelsConfig> => {
-  return useQuery<t.TModelsConfig>([QueryKeys.models], () => dataService.getModels(), {
+  const catalog = options?.catalog;
+  const queryKey = catalog === 'all' ? [QueryKeys.models, catalog] : [QueryKeys.models];
+  return useQuery<t.TModelsConfig>(queryKey, () => dataService.getModels(options), {
     initialData: initialModelsConfig,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

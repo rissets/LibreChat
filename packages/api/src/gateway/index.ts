@@ -1,6 +1,10 @@
 import type { GatewayDeps } from './config';
-import { gatewayConfig } from './config';
-export { gatewayConfig } from './config';
+import {
+  DEFAULT_MANAGED_GATEWAY_ENDPOINT,
+  gatewayConfig,
+  gatewayInferenceBaseURL,
+} from './config';
+export { gatewayConfig, gatewayInferenceBaseURL } from './config';
 import type {
   GovernanceFeed,
   AppConfig,
@@ -25,7 +29,17 @@ export type {
 } from './onboarding';
 import jwt from 'jsonwebtoken';
 import type { Request, Response } from 'express';
+import {
+  normalizeEndpointName,
+  isEphemeralAgentId,
+  PermissionBits,
+  ResourceType,
+  SystemRoles,
+} from 'librechat-data-provider';
 import { verifyOidcAccessToken, extractBearerToken } from '~/auth/oidc';
+import { tokenConfigCache } from '~/cache';
+import { getScopedTokenConfigKey } from '~/endpoints/keys';
+import type { EndpointTokenConfig } from '~/types';
 import crypto from 'node:crypto';
 
 export function canonicalLocalSubject(userId: string): string {
@@ -42,11 +56,105 @@ interface ManagedUser {
   governanceDisabled?: boolean;
   id?: string;
   _id?: { toString(): string };
+  role?: string;
   openidId?: string;
   openidIssuer?: string;
   provider?: string;
+  password?: string;
   tenantId?: string;
   identitySessionId?: string;
+}
+
+export interface ManagedOffer {
+  id: string;
+  source?: string;
+  capabilities?: string[];
+  provider?: string;
+  context_length?: number;
+  max_output_tokens?: number;
+}
+
+const authorizedAdminAgentModels = new WeakMap<object, Set<string>>();
+
+/** Marks a specific `(endpoint, model)` as server-authorized for an admin-owned read-only agent run on this user object. */
+export function authorizeAdminAgentModel(
+  user: object | undefined | null,
+  endpoint: string,
+  model: string,
+): void {
+  if (!user || !endpoint || !model) return;
+  let set = authorizedAdminAgentModels.get(user);
+  if (!set) {
+    set = new Set<string>();
+    authorizedAdminAgentModels.set(user, set);
+  }
+  set.add(`${endpoint}\0${model}`);
+}
+
+export function isAuthorizedAdminAgentModel(
+  user: object | undefined | null,
+  endpoint: string,
+  model: unknown,
+): boolean {
+  if (!user || !endpoint || typeof model !== 'string' || !model) return false;
+  return authorizedAdminAgentModels.get(user)?.has(`${endpoint}\0${model}`) ?? false;
+}
+
+export async function resolveAdminAgentModelAuthorization(params: {
+  user?: ManagedUser;
+  agent?: {
+    _id?: unknown;
+    id?: string;
+    author?: unknown;
+    provider?: string | null;
+    model?: string | null;
+  } | null;
+  getUserById?: (id: string) => Promise<{ role?: string } | null>;
+  checkPermission?: (params: {
+    userId: string;
+    role?: string;
+    resourceType: ResourceType;
+    resourceId: unknown;
+    requiredPermission: number;
+  }) => Promise<boolean>;
+}): Promise<boolean> {
+  const c = gatewayConfig();
+  const { user, agent, getUserById, checkPermission } = params;
+  if (!c || !user || !agent?.id || isEphemeralAgentId(agent.id)) return false;
+  const provider = typeof agent.provider === 'string' ? agent.provider.trim() : '';
+  const model = typeof agent.model === 'string' ? agent.model.trim() : '';
+  if (!provider || !model) return false;
+
+  if (isAuthorizedAdminAgentModel(user, provider, model)) return true;
+
+  let eligible = false;
+  if (user.role === SystemRoles.ADMIN) {
+    eligible = true;
+  } else if (agent._id && agent.author && String(agent.author) !== String(user.id ?? user._id ?? '')) {
+    const canEdit = checkPermission
+      ? await checkPermission({
+          userId: String(user.id ?? user._id ?? ''),
+          role: user.role,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent._id,
+          requiredPermission: PermissionBits.EDIT,
+        })
+      : false;
+    if (!canEdit && getUserById) {
+      const authorUser = await getUserById(String(agent.author));
+      if (authorUser?.role === SystemRoles.ADMIN) {
+        eligible = true;
+      }
+    }
+  }
+  if (!eligible) return false;
+
+  const offers = await managedCatalogOffers(c).catch(() => null);
+  if (!offers) return false;
+  const catalog = groupChatOffersByProvider(offers, c.endpoint);
+  if (!catalog[provider]?.includes(model)) return false;
+  authorizeAdminAgentModel(user, provider, model);
+  return true;
 }
 let cachedToken: { value: string; expires: number; client: string } | undefined;
 export async function machineToken(c: GatewayDeps): Promise<string> {
@@ -101,7 +209,8 @@ export async function validateManagedJwtUser<T extends ManagedUser>(
   if (!c) return user;
   if (!user) return null;
   // Local authentication session: signed token has no identitySessionId and was generated for a user with local provider/credentials
-  if (!payload.identitySessionId) {
+  const isWorkloadTrigger = workload && payload.scope === 'agent_trigger';
+  if (!payload.identitySessionId && !isWorkloadTrigger) {
     if (user.provider === 'local' || Boolean(user.password)) {
       return user;
     }
@@ -167,15 +276,17 @@ export function managedSessionOptions(
   }
   throw new Error('IDENTITY_SESSION_REQUIRED');
 }
-export async function resolveManagedCredential(
+async function fetchResolvedPrincipal(
   user: ManagedUser | undefined,
-  endpoint: string,
-  model?: unknown,
-  c: GatewayDeps | null = gatewayConfig(),
-  capability = 'chat',
-): Promise<{ key: string; models: string[]; baseURL: string } | null> {
-  if (!c) return null;
-  if (endpoint !== c.endpoint || !user) throw new Error('MANAGED_ENDPOINT_REQUIRED');
+  c: GatewayDeps,
+  options: { capability?: string; agentModel?: string } = {},
+): Promise<{
+  key: string;
+  offers: ManagedOffer[];
+  agent_grant?: string;
+  agent_offer?: ManagedOffer;
+}> {
+  if (!user) throw new Error('MANAGED_ENDPOINT_REQUIRED');
   if (user.governanceDisabled) throw new Error('PRINCIPAL_DISABLED');
 
   let subject: string;
@@ -204,54 +315,213 @@ export async function resolveManagedCredential(
       throw new Error('PRINCIPAL_DISABLED');
     }
   }
-  const r = await c.fetch(
-    c.bridgeURL +
-      '/resolve?subject=' +
-      encodeURIComponent(subject) +
-      (capability === 'chat' ? '' : '&include_media=1'),
-    {
-      headers: { Authorization: 'Bearer ' + (await machineToken(c)) },
-      signal: AbortSignal.timeout(10000),
-    },
-  );
-  if (!r.ok) throw new Error('MANAGED_ENTITLEMENT_UNAVAILABLE');
+  const capability = options.capability ?? 'chat';
+  const offerScope =
+    capability === 'embedding' || capability === 'rerank'
+      ? '&include_rag=1'
+      : capability === 'chat'
+        ? ''
+        : '&include_media=1';
+  const query =
+    '/resolve?subject=' +
+    encodeURIComponent(subject) +
+    offerScope +
+    (options.agentModel ? '&agent_model=' + encodeURIComponent(options.agentModel) : '');
+  const r = await c.fetch(c.bridgeURL + query, {
+    headers: { Authorization: 'Bearer ' + (await machineToken(c)) },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) {
+    if (options.agentModel && r.status === 403) throw new Error('MODEL_NOT_ASSIGNED');
+    throw new Error('MANAGED_ENTITLEMENT_UNAVAILABLE');
+  }
   const result = (await r.json()) as {
     subject: string;
     issuer: string;
     key: string;
-    offers: Array<{ id: string; capabilities?: string[] }>;
+    offers: ManagedOffer[];
+    agent_grant?: string;
+    agent_offer?: ManagedOffer;
   };
   if (result.subject !== subject || result.issuer !== expectedIssuer || !result.key) {
     throw new Error('MANAGED_SUBJECT_MISMATCH');
   }
-  const models = result.offers
-    .filter(
-      (x) => (capability === 'chat' && !x.capabilities) || x.capabilities?.includes(capability),
-    )
-    .map((x) => x.id);
-  if (model != null && (typeof model !== 'string' || !models.includes(model)))
-    throw new Error('MODEL_NOT_ASSIGNED');
-  const destination = new URL(c.bridgeURL);
-  const prefix = destination.pathname.replace(/\/api\/bpbatam\/?$/, '');
-  destination.pathname = prefix ? `${prefix}/api/v1` : '/v1';
-  destination.search = '';
-  destination.hash = '';
-  return { key: result.key, models, baseURL: destination.toString().replace(/\/$/, '') };
+  return result;
 }
+
+async function backfillDynamicTokenConfig(
+  user: ManagedUser,
+  endpoint: string,
+  offers: ManagedOffer[],
+): Promise<void> {
+  const dynamicTokenConfig: EndpointTokenConfig = {};
+  for (const offer of offers) {
+    const ctx = Number(offer.context_length);
+    if (Number.isFinite(ctx) && ctx >= 4096) {
+      dynamicTokenConfig[offer.id] = {
+        prompt: 0,
+        completion: 0,
+        context: Math.floor(ctx),
+      };
+    }
+  }
+  if (Object.keys(dynamicTokenConfig).length === 0) return;
+  try {
+    const normalized = normalizeEndpointName(endpoint) || endpoint;
+    const tenantScope = typeof user.tenantId === 'string' ? user.tenantId.trim() : '';
+    const cache = tokenConfigCache();
+    const keys = new Set<string>([normalized, endpoint]);
+    if (tenantScope) {
+      keys.add(getScopedTokenConfigKey('tenant', [tenantScope, normalized]));
+      keys.add(getScopedTokenConfigKey('tenant', [tenantScope, endpoint]));
+    }
+    await Promise.all(
+      [...keys].map(async (k) => {
+        const existing = ((await cache.get(k)) as EndpointTokenConfig | undefined) ?? {};
+        await cache.set(k, { ...existing, ...dynamicTokenConfig });
+      }),
+    );
+  } catch {
+    // Cache backfill is best-effort; initializeCustom still applies a safe fallback.
+  }
+}
+
+export async function resolveManagedCredential(
+  user: ManagedUser | undefined,
+  endpoint: string,
+  model?: unknown,
+  c: GatewayDeps | null = gatewayConfig(),
+  capability = 'chat',
+  options: { agentModel?: string; matchProvider?: boolean; rerankFallbackModel?: string } = {},
+): Promise<{ key: string; models: string[]; baseURL: string; agentGrant?: string } | null> {
+  if (!c) return null;
+  if (!endpoint || endpoint === 'agents' || endpoint === 'assistants' || endpoint === 'azureAssistants' || !user) {
+    throw new Error('MANAGED_ENDPOINT_REQUIRED');
+  }
+  const result = await fetchResolvedPrincipal(user, c, {
+    capability,
+    agentModel: options.agentModel,
+  });
+  const baseURL = gatewayInferenceBaseURL(c);
+
+  if (options.agentModel) {
+    const offer = result.agent_offer;
+    if (!result.agent_grant || !offer) {
+      throw new Error('MODEL_NOT_ASSIGNED');
+    }
+    const offerProvider = offer.provider?.trim() || c.endpoint || DEFAULT_MANAGED_GATEWAY_ENDPOINT;
+    if (options.matchProvider !== false && offerProvider !== endpoint) {
+      throw new Error('MANAGED_ENDPOINT_REQUIRED');
+    }
+    await backfillDynamicTokenConfig(user, endpoint, [offer]);
+    return {
+      key: result.key,
+      models: [offer.id],
+      baseURL,
+      agentGrant: result.agent_grant,
+    };
+  }
+
+  const capOffers = result.offers.filter(
+    (x) =>
+      (capability === 'chat' && !x.capabilities) ||
+      x.capabilities?.includes(capability) ||
+      (capability === 'embedding' && x.capabilities?.includes('embeddings')),
+  );
+  const matchProvider = options.matchProvider !== false && capability === 'chat';
+  const relevantOffers = matchProvider
+    ? capOffers.filter(
+        (x) => (x.provider?.trim() || c.endpoint || DEFAULT_MANAGED_GATEWAY_ENDPOINT) === endpoint,
+      )
+    : capOffers;
+  if (matchProvider && relevantOffers.length === 0 && endpoint !== c.endpoint) {
+    throw new Error('MANAGED_ENDPOINT_REQUIRED');
+  }
+  const models = relevantOffers.map((x) => x.id);
+  if (model != null && (typeof model !== 'string' || !models.includes(model))) {
+    throw new Error('MODEL_NOT_ASSIGNED');
+  }
+
+  await backfillDynamicTokenConfig(user, endpoint, relevantOffers);
+  if (
+    capability === 'rerank' &&
+    options.rerankFallbackModel &&
+    relevantOffers[0]?.source !== 'media-executor'
+  ) {
+    return {
+      key: result.key,
+      models: models.filter((id) => id === options.rerankFallbackModel),
+      baseURL,
+    };
+  }
+  return { key: result.key, models, baseURL };
+}
+
+export async function managedCatalogOffers(c: GatewayDeps): Promise<ManagedOffer[]> {
+  const r = await c.fetch(c.bridgeURL + '/offers', {
+    headers: { Authorization: 'Bearer ' + (await machineToken(c)) },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) throw new Error('MANAGED_CATALOG_UNAVAILABLE');
+  const payload = (await r.json()) as { offers?: ManagedOffer[] };
+  return Array.isArray(payload.offers) ? payload.offers : [];
+}
+
+function groupChatOffersByProvider(
+  offers: ManagedOffer[],
+  fallbackProvider: string,
+): Record<string, string[]> {
+  const grouped: Record<string, string[]> = {};
+  for (const offer of offers) {
+    const isChat = !offer.capabilities || offer.capabilities.includes('chat');
+    if (!isChat || !offer.id) continue;
+    const provider = offer.provider?.trim() || fallbackProvider || DEFAULT_MANAGED_GATEWAY_ENDPOINT;
+    if (!grouped[provider]) grouped[provider] = [];
+    if (!grouped[provider].includes(offer.id)) {
+      grouped[provider].push(offer.id);
+    }
+  }
+  return grouped;
+}
+
 export async function managedModelCatalog(
   user: ManagedUser | undefined,
+  options: { includeAllForAdmin?: boolean; config?: GatewayDeps | null } = {},
 ): Promise<Record<string, string[]> | null> {
-  const c: GatewayDeps | null = gatewayConfig();
+  const c: GatewayDeps | null = options.config !== undefined ? options.config : gatewayConfig();
   if (!c) return null;
-  const resolved = await resolveManagedCredential(user, c.endpoint, undefined, c);
-  return { [c.endpoint]: resolved?.models ?? [] };
+  if (!user) return {};
+  if (options.includeAllForAdmin && user.role === 'ADMIN') {
+    const offers = await managedCatalogOffers(c);
+    return groupChatOffersByProvider(offers, c.endpoint);
+  }
+  const resolved = await fetchResolvedPrincipal(user, c, { capability: 'chat' });
+  return groupChatOffersByProvider(resolved.offers, c.endpoint);
 }
+
+export async function validateManagedAgentModelSelection(
+  user: ManagedUser | undefined,
+  provider: unknown,
+  model: unknown,
+): Promise<boolean> {
+  const c = gatewayConfig();
+  if (!c) return true;
+  if (typeof provider !== 'string' || !provider.trim() || typeof model !== 'string' || !model.trim()) {
+    return false;
+  }
+  const catalog = await managedModelCatalog(user, {
+    includeAllForAdmin: user?.role === 'ADMIN',
+  });
+  return Boolean(catalog?.[provider.trim()]?.includes(model.trim()));
+}
+
 export async function requireManagedEndpoint(
   user: ManagedUser | undefined,
   endpoint: string,
 ): Promise<void> {
   const c: GatewayDeps | null = gatewayConfig();
-  if (c && endpoint !== c.endpoint) throw new Error('MANAGED_ENDPOINT_REQUIRED');
+  if (c && (!endpoint || endpoint === 'agents' || endpoint === 'assistants' || endpoint === 'azureAssistants'))
+    throw new Error('MANAGED_ENDPOINT_REQUIRED');
   void user;
 }
 interface BridgeUser {
@@ -389,18 +659,26 @@ export function createGatewayBridge(
           res.status(403).json({ code: 'PRINCIPAL_UNAVAILABLE' });
           return;
         }
-        const credential = await resolveManagedCredential(
-          person,
-          c.endpoint,
-          undefined,
-          c,
-          'embedding',
-        );
-        if (!credential?.models.length) {
-          res.status(403).json({ code: 'EMBEDDING_NOT_ASSIGNED' });
+        const capability = req.query.capability ?? 'embedding';
+        const requestedModel = capability === 'rerank' ? req.query.model : undefined;
+        if (
+          (capability !== 'embedding' && capability !== 'rerank') ||
+          (requestedModel !== undefined && (typeof requestedModel !== 'string' || !requestedModel))
+        ) {
+          res.status(422).json({ code: 'INVALID_RAG_MODEL_REQUEST' });
           return;
         }
-        res.json({ baseURL: credential.baseURL, key: credential.key, model: credential.models[0] });
+        const credential = await resolveManagedCredential(person, c.endpoint, undefined, c, capability, {
+          rerankFallbackModel: requestedModel,
+        });
+        const model = credential?.models[0];
+        if (!credential || !model) {
+          res.status(403).json({
+            code: capability === 'embedding' ? 'EMBEDDING_NOT_ASSIGNED' : 'RERANK_NOT_ASSIGNED',
+          });
+          return;
+        }
+        res.json({ baseURL: credential.baseURL, key: credential.key, model });
         return;
       }
 
@@ -531,8 +809,9 @@ export async function combineManagedModels(
   user: ManagedUser | undefined,
   defaults: Record<string, string[]>,
   custom: Record<string, string[]>,
+  options: { includeAllForAdmin?: boolean } = {},
 ): Promise<Record<string, string[]>> {
-  return (await managedModelCatalog(user)) ?? { ...defaults, ...custom };
+  return (await managedModelCatalog(user, options)) ?? { ...defaults, ...custom };
 }
 
 export async function isManagedRefreshSessionValid(

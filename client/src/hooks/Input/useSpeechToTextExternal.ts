@@ -242,6 +242,10 @@ const useSpeechToTextExternal = (
       await getMicrophonePermission();
     }
 
+    if (!isMountedRef.current) {
+      return;
+    }
+
     if (audioStream.current) {
       try {
         audioChunksRef.current = [];
@@ -261,7 +265,7 @@ const useSpeechToTextExternal = (
           monitorSilence(audioStream.current, stopRecording);
         }
         setIsListening(true);
-      } catch (error) {
+      } catch {
         /* The recorder never started, so nothing else will release the stream:
            `stopRecording` returns early without a recorder and unmount cleanup
            is the only other path. Leaving it open keeps the microphone light on
@@ -269,13 +273,13 @@ const useSpeechToTextExternal = (
         releaseAudioStream();
         cleanup();
         showToast({
-          message: `Error starting recording: ${error}`,
+          message: localize('com_ui_microphone_unavailable'),
           status: 'error',
         });
       }
     } else {
       showToast({
-        message: 'Microphone permission not granted',
+        message: localize('com_ui_microphone_unavailable'),
         status: 'error',
       });
     }

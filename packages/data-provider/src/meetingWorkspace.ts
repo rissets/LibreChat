@@ -7,6 +7,8 @@ export const meetingChatSchema = z.object({
   title: z.string(),
   created_at: z.string(),
   updated_at: z.string(),
+  model: z.string().optional(),
+  endpoint: z.string().optional(),
 });
 export const meetingWorkspaceInputSchema = z
   .object({

@@ -16,6 +16,7 @@ import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getResponsesApiRouting } from './responses';
 import { gatewayConfig } from '../../gateway/config';
+import { managedModelCatalog } from '../../gateway';
 
 type PartialEndpointEntry = Partial<TConfig> & Record<string, unknown>;
 type DefaultEndpointsResult = Record<string, PartialEndpointEntry | false | null>;
@@ -193,17 +194,35 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
 
     const managed = gatewayConfig();
     if (managed) {
-      const allowed = new Set([managed.endpoint, EModelEndpoint.agents]);
+      const includeAllForAdmin =
+        (req as ServerRequest & { query?: Record<string, unknown> }).query?.catalog === 'all' &&
+        req.user?.role === 'ADMIN';
+      let catalog: Record<string, string[]> = {};
+      if (req.user?.id) {
+        try {
+          catalog = (await managedModelCatalog(req.user, { includeAllForAdmin })) ?? {};
+        } catch {
+          catalog = {};
+        }
+      }
+      const providerNames = Object.keys(catalog);
+      const allowed = new Set([...providerNames, EModelEndpoint.agents]);
       for (const endpoint of Object.keys(mergedConfig)) {
         if (!allowed.has(endpoint)) delete mergedConfig[endpoint];
       }
-      const entry = mergedConfig[managed.endpoint];
-      if (entry) {
-        entry.userProvide = false;
-        entry.userProvideURL = false;
-      }
+      providerNames.forEach((providerName, index) => {
+        const existing = mergedConfig[providerName];
+        mergedConfig[providerName] = {
+          ...(existing ?? {}),
+          type: EModelEndpoint.custom,
+          userProvide: false,
+          userProvideURL: false,
+          modelDisplayLabel: existing?.modelDisplayLabel ?? 'Model',
+          order: index,
+        };
+      });
       const agents = mergedConfig[EModelEndpoint.agents];
-      if (agents) agents.allowedProviders = [managed.endpoint];
+      if (agents) agents.allowedProviders = providerNames;
     }
     return orderEndpointsConfig(mergedConfig as TEndpointsConfig);
   }

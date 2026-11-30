@@ -40,6 +40,25 @@ router.get('/profile', async (req, res) => {
     res.status(200).json(profile);
   } catch (error) {
     if (error instanceof OnboardingServiceError) {
+      // Avoid trapping already-onboarded users in a 401 -> /login -> /oauth/openid reload loop
+      // when their short-lived OIDC cookie expires while their LibreChat session is still active.
+      if (error.status === 401 && req.user?.onboardingCompleted === true) {
+        return res.status(200).json({
+          principal_id: req.user.id || req.user._id?.toString?.() || '',
+          subject: req.user.openidId || req.user.id || req.user._id?.toString?.() || '',
+          issuer: req.user.openidIssuer || 'local',
+          username: req.user.username || null,
+          email: req.user.email || null,
+          email_verified: Boolean(req.user.emailVerified),
+          name: req.user.name || '',
+          onboarding_completed: true,
+          department_locked: true,
+          department_id: req.user.departmentId || null,
+          department_name: req.user.departmentName || null,
+          departments: [],
+          review_status: 'reviewed',
+        });
+      }
       return res.status(error.status).json({ code: error.code, message: error.message });
     }
     logger.error('[onboarding] Failed to fetch onboarding profile:', error);

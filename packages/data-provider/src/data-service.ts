@@ -476,8 +476,8 @@ export const getStartupConfig = (
   return request.get(endpoints.config(options?.context));
 };
 
-export const getAIEndpoints = (): Promise<t.TEndpointsConfig> => {
-  return request.get(endpoints.aiEndpoints());
+export const getAIEndpoints = (params?: { catalog?: 'all' }): Promise<t.TEndpointsConfig> => {
+  return request.get(endpoints.aiEndpoints(params));
 };
 
 export const getTokenConfig = (): Promise<t.TTokenConfigMap> => {
@@ -490,8 +490,8 @@ export const getReasoningCapabilities = (
   return request.get(endpoints.reasoningCapabilities(endpoint));
 };
 
-export const getModels = async (): Promise<t.TModelsConfig> => {
-  return request.get(endpoints.models());
+export const getModels = async (params?: { catalog?: 'all' }): Promise<t.TModelsConfig> => {
+  return request.get(endpoints.models(params));
 };
 
 /* Assistants */

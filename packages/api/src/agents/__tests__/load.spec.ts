@@ -56,7 +56,7 @@ describe('loadAgent', () => {
           req,
           spec,
           agent_id: Constants.EPHEMERAL_AGENT_ID as string,
-          endpoint: 'Rissets',
+          endpoint: 'HelloDigi',
           model_parameters: { model: 'bp-batam-qwen' } as AgentModelParameters,
         },
         deps,
@@ -74,7 +74,7 @@ describe('loadAgent', () => {
       const req = request();
       const result = await run(req);
       expect(result?.model).toBe('bp-batam-qwen');
-      expect(result?.provider).toBe('Rissets');
+      expect(result?.provider).toBe('HelloDigi');
       expect(result?.tools).toEqual(
         expect.arrayContaining([
           'execute_code',
@@ -132,7 +132,7 @@ describe('loadAgent', () => {
     test('leaves explicit model specs in control of their own tools', async () => {
       const req = request();
       req.config!.modelSpecs = {
-        list: [{ name: 'plain', preset: { endpoint: 'Rissets', model: 'bp-batam-qwen' } }],
+        list: [{ name: 'plain', preset: { endpoint: 'HelloDigi', model: 'bp-batam-qwen' } }],
       } as AppConfig['modelSpecs'];
       const result = await run(req, 'plain');
       expect(result?.tools).toEqual([]);

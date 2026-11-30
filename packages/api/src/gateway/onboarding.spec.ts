@@ -180,6 +180,59 @@ describe('onboarding gateway service', () => {
       expect(decoded.openid_iss).toBe('https://issuer.test');
     });
 
+    it('skips expired OIDC id_token and picks non-expired access_token or falls back to local assertion', () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const expiredIdToken = jwt.sign(
+        { sub: 'sub-abc-123', iss: 'https://idp.test/realms/bp', exp: nowSec - 60 },
+        'synthetic-oidc-secret',
+      );
+      const freshAccessToken = jwt.sign(
+        { sub: 'sub-abc-123', iss: 'https://idp.test/realms/bp', exp: nowSec + 300 },
+        'synthetic-oidc-secret',
+      );
+
+      const reqWithFreshAccess = {
+        headers: {},
+        cookies: { openid_id_token: expiredIdToken, openid_access_token: freshAccessToken },
+      } as unknown as Request;
+
+      expect(
+        resolveUserIdentityToken(reqWithFreshAccess, {
+          provider: 'openid',
+          openidId: 'sub-abc-123',
+          openidIssuer: 'https://idp.test/realms/bp',
+          id: 'u1',
+        }),
+      ).toBe(freshAccessToken);
+
+      const reqAllExpired = {
+        headers: {},
+        cookies: { openid_id_token: expiredIdToken },
+      } as unknown as Request;
+
+      expect(() =>
+        resolveUserIdentityToken(reqAllExpired, {
+          provider: 'openid',
+          openidId: 'sub-abc-123',
+          openidIssuer: 'https://idp.test/realms/bp',
+          id: 'u1',
+        }),
+      ).toThrow(expect.objectContaining({ code: 'OIDC_TOKEN_EXPIRED', status: 401 }));
+
+      const fallbackToken = resolveUserIdentityToken(
+        reqAllExpired,
+        {
+          provider: 'openid',
+          openidId: 'sub-abc-123',
+          openidIssuer: 'https://idp.test/realms/bp',
+          id: 'u1',
+        },
+        secret,
+      );
+      const decoded = jwt.verify(fallbackToken, secret) as Record<string, unknown>;
+      expect(decoded.openid_sub).toBe('sub-abc-123');
+    });
+
 
     it('does NOT fallback to JWT_SECRET when BPBATAM_LOCAL_ASSERTION_SECRET is unset', () => {
       const originalAssertionSecret = process.env.BPBATAM_LOCAL_ASSERTION_SECRET;

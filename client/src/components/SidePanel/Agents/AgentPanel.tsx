@@ -483,7 +483,11 @@ export default function AgentPanel() {
 
   const { onSelect: onSelectAgent } = useSelectAgent();
 
-  const modelsQuery = useGetModelsQuery({ refetchOnMount: 'always' });
+  const isAdmin = user?.role === SystemRoles.ADMIN;
+  const modelsQuery = useGetModelsQuery(
+    { refetchOnMount: 'always' },
+    isAdmin ? { catalog: 'all' } : undefined,
+  );
   const basicAgentQuery = useGetAgentByIdQuery(current_agent_id);
 
   const { hasPermission, isLoading: permissionsLoading } = useResourcePermissions(
@@ -687,18 +691,27 @@ export default function AgentPanel() {
     [agentsConfig?.allowedProviders],
   );
 
-  const providers = useMemo(
-    () =>
-      Object.keys(endpointsConfig ?? {})
-        .filter(
-          (key) =>
-            !isAssistantsEndpoint(key) &&
-            (allowedProviders.size > 0 ? allowedProviders.has(key) : true) &&
-            key !== EModelEndpoint.agents,
-        )
-        .map((provider) => createProviderOption(provider)),
-    [endpointsConfig, allowedProviders],
-  );
+  const providers = useMemo(() => {
+    const endpointKeys = Object.keys(endpointsConfig ?? {}).filter(
+      (key) =>
+        !isAssistantsEndpoint(key) &&
+        (allowedProviders.size > 0 ? allowedProviders.has(key) : true) &&
+        key !== EModelEndpoint.agents,
+    );
+    if (isAdmin) {
+      for (const key of Object.keys(models)) {
+        if (
+          !isAssistantsEndpoint(key) &&
+          key !== EModelEndpoint.agents &&
+          (models[key]?.length ?? 0) > 0 &&
+          !endpointKeys.includes(key)
+        ) {
+          endpointKeys.push(key);
+        }
+      }
+    }
+    return endpointKeys.map((provider) => createProviderOption(provider));
+  }, [endpointsConfig, allowedProviders, isAdmin, models]);
   useEffect(() => {
     if (endpointsConfig == null || !modelsReady || !modelsQuery.isSuccess) {
       return;
@@ -720,7 +733,7 @@ export default function AgentPanel() {
       localStorage.removeItem(LocalStorageKeys.LAST_AGENT_MODEL);
     }
 
-    if (current_agent_id || dirtyFields.provider === true || dirtyFields.model === true) {
+    if (dirtyFields.provider === true || dirtyFields.model === true) {
       return;
     }
 
@@ -731,6 +744,27 @@ export default function AgentPanel() {
         : (selectedProviderOption as StringOption | undefined)?.value) ?? '';
     const selectedModel = getValues('model') ?? '';
 
+    if (current_agent_id) {
+      if (startupConfig?.managedControlPlane) {
+        const providerValid =
+          Boolean(selectedProvider) &&
+          providers.some((option) =>
+            typeof option === 'string'
+              ? option === selectedProvider
+              : option.value === selectedProvider,
+          );
+        if (expandedAgentQuery.data?.isEditable !== false && !providerValid) {
+          if (selectedProvider !== '') {
+            setValue('provider', createProviderOption(''));
+          }
+          if (selectedModel !== '') {
+            setValue('model', '');
+          }
+        }
+      }
+      return;
+    }
+
     if (storedSelection.provider !== selectedProvider) {
       setValue('provider', createProviderOption(storedSelection.provider));
     }
@@ -738,16 +772,21 @@ export default function AgentPanel() {
       setValue('model', storedSelection.model);
     }
   }, [
+    agentQuery.data,
+    agentQuery.data?.id,
+    agentQuery.data?.provider,
     current_agent_id,
     dirtyFields.model,
     dirtyFields.provider,
     endpointsConfig,
+    expandedAgentQuery.data?.isEditable,
     getValues,
     models,
     modelsQuery.isSuccess,
     modelsReady,
     providers,
     setValue,
+    startupConfig?.managedControlPlane,
   ]);
 
   /* Mutations */
@@ -1045,6 +1084,11 @@ export default function AgentPanel() {
                 selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
                 defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
                 instructionsPromptReady={instructionsPromptStatus === 'ready'}
+                validProviders={
+                  modelsReady
+                    ? providers.map((p) => (typeof p === 'string' ? p : p.value))
+                    : undefined
+                }
               />
             </div>
             {(agent_id || isPersistedAgent) && (

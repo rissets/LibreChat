@@ -15,7 +15,12 @@ import type {
 import type { Request, Response, RequestHandler } from 'express';
 import type { GatewayDeps } from './config';
 import { gatewayConfig } from './config';
-import { identitySessions, machineToken, resolveManagedCredential } from './index';
+import {
+  identitySessions,
+  machineToken,
+  managedModelCatalog,
+  resolveManagedCredential,
+} from './index';
 import { createMeetingGateway } from './meetings';
 import { isEnabled } from '../utils/common';
 import {
@@ -36,13 +41,47 @@ const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const meetingId = new RegExp(`^meeting-(${uuid})-(${uuid})$`);
 const rootMessage = '00000000-0000-0000-0000-000000000000';
 
-function conversation(chat: TMeetingChat, c = gatewayConfig()): TConversation {
-  const endpoint = (c?.endpoint as EModelEndpoint | undefined) ?? EModelEndpoint.agents;
+function resolveMeetingModelSelection(
+  chat: TMeetingChat,
+  catalog: Record<string, string[]> | null | undefined,
+  fallbackEndpoint: string,
+): { endpoint: string; model: string } {
+  if (catalog) {
+    const entries = Object.entries(catalog).filter(([, models]) => models.length > 0);
+    if (chat.model) {
+      if (chat.endpoint && catalog[chat.endpoint]?.includes(chat.model)) {
+        return { endpoint: chat.endpoint, model: chat.model };
+      }
+      const matched = entries.find(([, models]) => models.includes(chat.model!));
+      if (matched) {
+        return { endpoint: matched[0], model: chat.model };
+      }
+    }
+    const preferred =
+      entries.find(([, models]) => models.some((m) => m !== 'batam-0.1')) ?? entries[0];
+    if (preferred) {
+      const model = preferred[1].find((m) => m !== 'batam-0.1') ?? preferred[1][0];
+      return { endpoint: preferred[0], model };
+    }
+  }
+  return {
+    endpoint: chat.endpoint?.trim() || fallbackEndpoint,
+    model: chat.model?.trim() || '',
+  };
+}
+
+function conversation(
+  chat: TMeetingChat,
+  c = gatewayConfig(),
+  catalog?: Record<string, string[]> | null,
+): TConversation {
+  const fallbackEndpoint = (c?.endpoint as EModelEndpoint | undefined) ?? EModelEndpoint.agents;
+  const selected = resolveMeetingModelSelection(chat, catalog, fallbackEndpoint);
   return {
     conversationId: `meeting-${chat.meeting_id}-${chat.id}`,
     title: chat.title,
-    endpoint,
-    model: '',
+    endpoint: selected.endpoint as EModelEndpoint,
+    model: selected.model,
     createdAt: chat.created_at,
     updatedAt: chat.updated_at,
     isArchived: false,
@@ -561,8 +600,13 @@ export async function resolveNativeMeetingTurnContext(
       }
     }
 
-    const effectiveEndpoint = input.endpoint ?? c.endpoint;
-    if (effectiveEndpoint !== c.endpoint) {
+    const rawEndpoint =
+      typeof input.endpoint === 'string' && input.endpoint.trim() ? input.endpoint.trim() : undefined;
+    if (input.endpoint != null && !rawEndpoint) {
+      throw new NativeMeetingTurnError('MANAGED_ENDPOINT_REQUIRED', 403);
+    }
+    const effectiveEndpoint = rawEndpoint ?? c.endpoint;
+    if (['agents', 'assistants', 'azureAssistants'].includes(effectiveEndpoint)) {
       throw new NativeMeetingTurnError('MANAGED_ENDPOINT_REQUIRED', 403);
     }
     if (typeof input.model !== 'string' || !input.model.trim()) {
@@ -596,7 +640,9 @@ export async function resolveNativeMeetingTurnContext(
 
     let credential: Awaited<ReturnType<typeof resolveManagedCredential>>;
     try {
-      credential = await resolveManagedCredential(user, c.endpoint, model, c, 'chat');
+      credential = await resolveManagedCredential(user, effectiveEndpoint, model, c, 'chat', {
+        matchProvider: effectiveEndpoint !== c.endpoint,
+      });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       if (
@@ -766,7 +812,7 @@ export async function resolveNativeMeetingTurnContext(
       conversationId: parsedId.conversationId,
       meetingId: parsedId.meetingId,
       chatId: parsedId.chatId,
-      endpoint: c.endpoint,
+      endpoint: effectiveEndpoint,
       model,
       revision: context.revision,
       notesRevision: context.notes.revision,
@@ -965,10 +1011,11 @@ function sendMeetingConversationList(
         stored.updatedAt && new Date(stored.updatedAt) > new Date(row.updatedAt ?? 0)
           ? String(stored.updatedAt)
           : row.updatedAt;
+      const keepStoredModel = !(stored.model === 'batam-0.1' && row.model && row.model !== 'batam-0.1');
       return {
         ...row,
-        ...(stored.endpoint ? { endpoint: stored.endpoint as EModelEndpoint } : {}),
-        ...(stored.model ? { model: stored.model } : {}),
+        ...(keepStoredModel && stored.endpoint ? { endpoint: stored.endpoint as EModelEndpoint } : {}),
+        ...(keepStoredModel && stored.model ? { model: stored.model } : {}),
         updatedAt,
         title: row.title,
       };
@@ -1028,20 +1075,33 @@ export function createNativeMeetingGateway(deps: {
             return;
           }
           if (kind === 'conversation') {
-            const base = conversation(detail.chat);
+            const c = deps.config();
+            const catalog = await managedModelCatalog(
+              request.user as Parameters<typeof managedModelCatalog>[0],
+              { config: c },
+            ).catch(() => null);
+            const base = conversation(detail.chat, gatewayConfig(), catalog);
             const stored = await deps.loadConversation?.(request, base.conversationId!);
             if (!stored) {
               response.status(200).json(base);
               return;
             }
+            const keepStoredModel =
+              !(stored.model === 'batam-0.1' && base.model && base.model !== 'batam-0.1');
+            const storedAllowed =
+              keepStoredModel &&
+              (!catalog ||
+                (stored.endpoint &&
+                  stored.model &&
+                  catalog[String(stored.endpoint)]?.includes(stored.model)));
             const updatedAt =
               stored.updatedAt && new Date(stored.updatedAt) > new Date(base.updatedAt ?? 0)
                 ? String(stored.updatedAt)
                 : base.updatedAt;
             response.status(200).json({
               ...base,
-              ...(stored.endpoint ? { endpoint: stored.endpoint } : {}),
-              ...(stored.model ? { model: stored.model } : {}),
+              ...(storedAllowed && stored.endpoint ? { endpoint: stored.endpoint } : {}),
+              ...(storedAllowed && stored.model ? { model: stored.model } : {}),
               ...(stored.agent_id ? { agent_id: stored.agent_id } : {}),
               ...(stored.spec ? { spec: stored.spec } : {}),
               updatedAt,

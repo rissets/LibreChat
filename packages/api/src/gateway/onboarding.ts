@@ -106,42 +106,52 @@ export function resolveUserIdentityToken(
   if (user.provider === 'openid') {
     // Server-stored token only; never accept caller-provided identity tokens
     const cookies = req.cookies || {};
-    const oidcToken =
-      req.session?.openidTokens?.idToken ||
-      user.tokenset?.id_token ||
-      user.federatedTokens?.id_token ||
-      cookies.openid_id_token ||
-      user.tokenset?.access_token ||
-      user.federatedTokens?.access_token ||
-      cookies.openid_access_token;
+    const candidates = [
+      req.session?.openidTokens?.idToken,
+      req.session?.openidTokens?.accessToken,
+      user.tokenset?.id_token,
+      user.tokenset?.access_token,
+      user.federatedTokens?.id_token,
+      user.federatedTokens?.access_token,
+      cookies.openid_id_token,
+      cookies.openid_access_token,
+    ].filter((token): token is string => typeof token === 'string' && token.length > 0);
 
-    if (!oidcToken) {
-      const secret = assertionSecret || process.env.BPBATAM_LOCAL_ASSERTION_SECRET;
-      if (secret && user.openidId) {
-        return createLocalAssertionToken(user, secret);
+    const nowMs = Date.now();
+    let sawExpiredToken = false;
+
+    for (const candidate of candidates) {
+      // Verify subject and issuer match user's bound openid identity before forwarding
+      const decoded = jwt.decode(candidate) as { sub?: string; iss?: string; exp?: number } | null;
+      if (!decoded || typeof decoded !== 'object') {
+        throw new OnboardingServiceError('MALFORMED_OIDC_TOKEN', 401);
       }
-      throw new OnboardingServiceError('OIDC_TOKEN_REQUIRED', 401);
-    }
 
-    // Verify subject and issuer match user's bound openid identity before forwarding
-    const decoded = jwt.decode(oidcToken) as { sub?: string; iss?: string } | null;
-    if (!decoded || typeof decoded !== 'object') {
-      throw new OnboardingServiceError('MALFORMED_OIDC_TOKEN', 401);
-    }
-
-    if (!user.openidId || decoded.sub !== user.openidId) {
-      throw new OnboardingServiceError('OIDC_SUBJECT_MISMATCH', 403);
-    }
-
-    if (user.openidIssuer && decoded.iss) {
-      const expectedIss = user.openidIssuer.replace(/\/+$/, '');
-      const actualIss = decoded.iss.replace(/\/+$/, '');
-      if (expectedIss !== actualIss) {
-        throw new OnboardingServiceError('OIDC_ISSUER_MISMATCH', 403);
+      if (!user.openidId || decoded.sub !== user.openidId) {
+        throw new OnboardingServiceError('OIDC_SUBJECT_MISMATCH', 403);
       }
+
+      if (user.openidIssuer && decoded.iss) {
+        const expectedIss = user.openidIssuer.replace(/\/+$/, '');
+        const actualIss = decoded.iss.replace(/\/+$/, '');
+        if (expectedIss !== actualIss) {
+          throw new OnboardingServiceError('OIDC_ISSUER_MISMATCH', 403);
+        }
+      }
+
+      if (typeof decoded.exp === 'number' && decoded.exp * 1000 <= nowMs + 5000) {
+        sawExpiredToken = true;
+        continue;
+      }
+
+      return candidate;
     }
 
-    return oidcToken;
+    const secret = assertionSecret || process.env.BPBATAM_LOCAL_ASSERTION_SECRET;
+    if (secret && user.openidId) {
+      return createLocalAssertionToken(user, secret);
+    }
+    throw new OnboardingServiceError(sawExpiredToken ? 'OIDC_TOKEN_EXPIRED' : 'OIDC_TOKEN_REQUIRED', 401);
   }
 
   // Local account assertion: dedicated secret only (no fallback to JWT_SECRET)

@@ -6,6 +6,7 @@ import Passkeys from '../Passkeys';
 const mockClearPasswordError = jest.fn();
 const mockRegisterPasskey = jest.fn();
 const mockRefetchStartupConfig = jest.fn();
+let mockProvider = 'local';
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({
@@ -28,11 +29,12 @@ jest.mock('~/hooks/Auth/usePasskey', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: { provider: 'local' } }),
+  useAuthContext: () => ({ user: { provider: mockProvider } }),
   useLocalize: () => (key: string) =>
     ({
       com_ui_passkeys: 'Passkeys',
       com_ui_passkeys_description: 'Passkeys description',
+      com_ui_passkeys_identity_provider: 'New passkeys are managed by your sign-in provider.',
       com_ui_manage: 'Manage',
       com_ui_passkey_empty: 'No passkeys',
       com_ui_passkey_add: 'Add passkey',
@@ -47,6 +49,19 @@ jest.mock('~/hooks', () => ({
 describe('Passkeys enrollment dialog', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockProvider = 'local';
+  });
+
+  it('explains the enrollment restriction on externally managed accounts', async () => {
+    mockProvider = 'openid';
+    const user = userEvent.setup();
+    render(<Passkeys />);
+    await user.click(screen.getByRole('button', { name: 'Passkeys' }));
+    const dialog = screen.getByRole('dialog', { name: 'Passkeys' });
+    expect(dialog).toHaveAccessibleDescription(
+      'New passkeys are managed by your sign-in provider.',
+    );
+    expect(within(dialog).queryByRole('button', { name: 'Add passkey' })).not.toBeInTheDocument();
   });
 
   it('refreshes startup configuration on each management dialog open', async () => {

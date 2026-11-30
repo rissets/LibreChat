@@ -23,7 +23,8 @@ import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { getScopedTokenConfigKey } from '~/endpoints/keys';
 import { resolveCustomEndpointParameters } from './config';
 import { getCustomEndpointConfig } from '~/app/config';
-import { resolveManagedCredential } from '~/gateway';
+import { gatewayConfig, gatewayInferenceBaseURL } from '~/gateway/config';
+import { isAuthorizedAdminAgentModel, resolveManagedCredential } from '~/gateway';
 import { resolveEndpointRuntime } from '~/types';
 import { fetchModels } from '~/endpoints/models';
 import { validateEndpointURL } from '~/auth';
@@ -192,10 +193,22 @@ export async function initializeCustom(
   const { appConfig, user, requestBody } = resolveEndpointRuntime(params);
   const { key: expiresAt } = requestBody;
 
-  const configuredEndpoint = getCustomEndpointConfig({
+  const managedConfig = gatewayConfig();
+  let configuredEndpoint = getCustomEndpointConfig({
     endpoint,
     appConfig,
   });
+  if (!configuredEndpoint && managedConfig) {
+    configuredEndpoint = {
+      name: endpoint,
+      apiKey: 'managed-per-user',
+      baseURL: gatewayInferenceBaseURL(managedConfig),
+      modelDisplayLabel: 'Model',
+      titleConvo: true,
+      summarize: false,
+      addParams: { maxTokens: 16384 },
+    };
+  }
 
   if (!configuredEndpoint) {
     throw new Error(`Config not found for the ${endpoint} custom endpoint.`);
@@ -231,14 +244,29 @@ export async function initializeCustom(
     userValues = await db.getUserKeyValues({ userId: user?.id ?? '', name: endpoint });
   }
 
-  const managed = await resolveManagedCredential(user, endpoint, model_parameters?.model);
+  const allowAdminAgentModel = Boolean(
+    managedConfig &&
+      user &&
+      typeof model_parameters?.model === 'string' &&
+      isAuthorizedAdminAgentModel(user, endpoint, model_parameters.model),
+  );
+  const managed = await resolveManagedCredential(
+    user,
+    endpoint,
+    model_parameters?.model,
+    managedConfig,
+    'chat',
+    allowAdminAgentModel ? { agentModel: String(model_parameters?.model) } : undefined,
+  );
   const apiKey =
     managed?.key ?? (userProvidesKey || userProvidesURL ? userValues?.apiKey : CUSTOM_API_KEY);
   const baseURL = managed?.baseURL ?? (userProvidesURL ? userValues?.baseURL : CUSTOM_BASE_URL);
   if (managed) {
     endpointConfig.modelDisplayLabel = String(model_parameters?.model ?? '');
     // The subject credential may only leave through the deployment-owned router.
-    endpointConfig.headers = undefined;
+    endpointConfig.headers = managed.agentGrant
+      ? { 'x-bp-agent-grant': managed.agentGrant }
+      : undefined;
     endpointConfig.provider = undefined;
     endpointConfig.directEndpoint = undefined;
     // Managed accounting admits Chat Completions; web search runs as a BPChat tool.
@@ -322,10 +350,37 @@ export async function initializeCustom(
       endpointConfig.tokenConfig as Record<string, Record<string, number>>,
     );
   } else {
-    const cachedConfig =
-      FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
-      (await cache.get(tokenKey));
+    const canReadCachedTokenConfig =
+      Boolean(managed) ||
+      Boolean(FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig]);
+    const cachedConfig = canReadCachedTokenConfig ? await cache.get(tokenKey) : undefined;
     endpointTokenConfig = (cachedConfig as EndpointTokenConfig) || undefined;
+  }
+
+  if (managed) {
+    const activeModel =
+      typeof model_parameters?.model === 'string' ? model_parameters.model.trim() : '';
+    const existingEntry = activeModel ? endpointTokenConfig?.[activeModel] : undefined;
+    const resolvedContext =
+      existingEntry?.context && existingEntry.context >= 4096 ? existingEntry.context : 128000;
+    if (activeModel && (!existingEntry || !existingEntry.context)) {
+      endpointTokenConfig = {
+        ...(endpointTokenConfig ?? {}),
+        [activeModel]: {
+          prompt: existingEntry?.prompt ?? 0,
+          completion: existingEntry?.completion ?? 0,
+          context: resolvedContext,
+        },
+      };
+    }
+    const currentCap = Number(endpointConfig.addParams?.maxTokens ?? 8192);
+    const safeOutputCap = Math.max(1024, Math.floor(resolvedContext * 0.5));
+    if (Number.isFinite(currentCap) && currentCap > safeOutputCap) {
+      endpointConfig.addParams = {
+        ...endpointConfig.addParams,
+        maxTokens: safeOutputCap,
+      };
+    }
   }
 
   if (

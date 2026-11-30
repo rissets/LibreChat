@@ -149,6 +149,7 @@ export type FileSearchSource = {
 export type Artifacts =
   | {
       content?: FormattedContent[];
+      imageAttachments?: FormattedContent[];
       [Tools.ui_resources]?: {
         data: UIResource[];
       };

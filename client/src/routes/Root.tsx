@@ -146,7 +146,7 @@ function RootLayout() {
     enabled: isAuthenticated && config?.interface?.termsOfService?.modalAcceptance === true,
   });
   const { data: onboardingProfile } = useOnboardingProfileQuery({
-    enabled: isAuthenticated,
+    enabled: isAuthenticated && user?.onboardingCompleted !== true,
   });
   const highlightThrottleMs = normalizeCodeHighlightThrottleMs(
     config?.interface?.codeHighlightThrottleMs,

@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import {
   Constants,
   isAgentsEndpoint,
+  isEphemeralAgentId,
   isAssistantsEndpoint,
   DEFAULT_QUEUED_SEND_LOCK_TIMEOUT_MS,
 } from 'librechat-data-provider';
@@ -161,7 +162,10 @@ export default function useSteering<File extends ComposerFile = ComposerFile>({
   const steerable = !isAssistantsEndpoint(endpoint);
   const hasRealConvoId =
     conversationId != null && conversationId !== '' && conversationId !== Constants.NEW_CONVO;
-  const serverQueueEnabled = isAgentsEndpoint(endpoint) && hasRealConvoId;
+  const serverQueueEnabled =
+    isAgentsEndpoint(endpoint) &&
+    hasRealConvoId &&
+    !isEphemeralAgentId(conversation?.agent_id);
   /** v1 gates the during-run UI to the primary composer, like the HITL popover. */
   const enabled = steerable && index === 0;
   const queueKey = hasRealConvoId ? conversationId : Constants.NEW_CONVO;

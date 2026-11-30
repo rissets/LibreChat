@@ -255,14 +255,16 @@ export const presets = () => `${BASE_URL}/api/presets`;
 
 export const deletePreset = () => `${BASE_URL}/api/presets/delete`;
 
-export const aiEndpoints = () => `${BASE_URL}/api/endpoints`;
+export const aiEndpoints = (params?: { catalog?: 'all' }) =>
+  params?.catalog === 'all' ? `${BASE_URL}/api/endpoints?catalog=all` : `${BASE_URL}/api/endpoints`;
 
 export const tokenConfig = () => `${BASE_URL}/api/endpoints/token-config`;
 
 export const reasoningCapabilities = (endpoint: string) =>
   `${BASE_URL}/api/endpoints/reasoning-capabilities?endpoint=${encodeURIComponent(endpoint)}`;
 
-export const models = () => `${BASE_URL}/api/models`;
+export const models = (params?: { catalog?: 'all' }) =>
+  params?.catalog === 'all' ? `${BASE_URL}/api/models?catalog=all` : `${BASE_URL}/api/models`;
 
 export const login = () => `${BASE_URL}/api/auth/login`;
 export const linkOpenId = () => `${BASE_URL}/api/auth/link-openid`;

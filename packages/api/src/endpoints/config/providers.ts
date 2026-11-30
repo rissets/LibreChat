@@ -11,7 +11,7 @@ import { initializeCustom } from '../custom/initialize';
 import { initializeGoogle } from '../google/initialize';
 import { initializeOpenAI } from '../openai/initialize';
 import { getCustomEndpointConfig } from '~/app/config';
-import { gatewayConfig } from '~/gateway';
+import { gatewayConfig, gatewayInferenceBaseURL } from '~/gateway';
 
 /**
  * Type for initialize functions
@@ -201,7 +201,35 @@ export function getProviderConfig({
   appConfig?: AppConfig;
 }): ProviderConfigResult {
   const managed = gatewayConfig();
-  if (managed && provider !== managed.endpoint) throw new Error('MANAGED_ENDPOINT_REQUIRED');
+  if (managed) {
+    if (
+      !provider ||
+      provider === EModelEndpoint.agents ||
+      provider === EModelEndpoint.assistants ||
+      provider === EModelEndpoint.azureAssistants
+    ) {
+      throw new Error('MANAGED_ENDPOINT_REQUIRED');
+    }
+    let configured: Partial<TEndpoint> | undefined;
+    try {
+      configured = appConfig ? getCustomEndpointConfig({ endpoint: provider, appConfig }) : undefined;
+    } catch {
+      configured = undefined;
+    }
+    return {
+      getOptions: initializeCustomWithReasoning,
+      overrideProvider: Providers.OPENAI,
+      customEndpointConfig: configured ?? {
+        name: provider,
+        apiKey: 'managed-per-user',
+        baseURL: gatewayInferenceBaseURL(managed),
+        modelDisplayLabel: 'Model',
+        titleConvo: true,
+        summarize: false,
+        addParams: { maxTokens: 16384 },
+      },
+    };
+  }
   let getOptions = providerConfigMap[provider];
   let overrideProvider = provider;
   let customEndpointConfig: Partial<TEndpoint> | undefined;

@@ -24,7 +24,12 @@ import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { openInNewTab, policyUrls } from '~/utils';
-import { useGatewayAccount, remainingPercentage } from '~/data-provider/Gateway';
+import {
+  useGatewayAccount,
+  remainingPercentage,
+  formatWindowLabel,
+  formatWindowReset,
+} from '~/data-provider/Gateway';
 import { settingsTabAtom, settingsOpenAtom } from './Settings';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -130,7 +135,10 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const setShowSettings = useSetAtom(settingsOpenAtom);
   const setSettingsTab = useSetAtom(settingsTabAtom);
   const gateway = useGatewayAccount(true);
-  const fiveHour = gateway.data?.limits.windows.find((w) => w.window === '5h');
+  const fiveHour =
+    gateway.data?.limits.windows.find((w) => w.window === '5h') ?? gateway.data?.limits.windows[0];
+  const fiveHourLabel = fiveHour ? formatWindowLabel(fiveHour, localize) : localize('com_gateway_5h');
+  const fiveHourReset = fiveHour ? formatWindowReset(fiveHour.reset_at) : null;
   const setShowFiles = useSetAtom(showFilesDialogAtom);
   const setFilesDialogTrigger = useSetAtom(filesDialogTriggerAtom);
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
@@ -180,11 +188,11 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           <div
             className="mx-3 my-2 space-y-1.5"
             role="group"
-            aria-label={localize('com_gateway_5h')}
+            aria-label={fiveHourLabel}
             data-testid="profile-five-hour-limit"
           >
             <div className="flex justify-between gap-2 text-xs">
-              <span>{localize('com_gateway_5h')}</span>
+              <span>{fiveHourLabel}</span>
               <strong>
                 {localize('com_gateway_remaining_percent', {
                   0: remainingPercentage(fiveHour).toFixed(2),
@@ -195,8 +203,16 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
               className="bp-token-progress h-2 w-full"
               max={100}
               value={remainingPercentage(fiveHour)}
-              aria-label={localize('com_gateway_5h')}
+              aria-label={fiveHourLabel}
             />
+            {fiveHourReset && (
+              <div className="text-text-secondary flex justify-between gap-2 text-[11px]">
+                <span>{localize('com_gateway_reset')}</span>
+                <span className="tabular-nums" data-testid="profile-five-hour-reset">
+                  {fiveHourReset}
+                </span>
+              </div>
+            )}
           </div>
         )}
         <HelpSubmenu

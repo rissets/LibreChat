@@ -13,7 +13,7 @@ const environment = { ...process.env };
 
 beforeAll(() => {
   Object.assign(process.env, {
-    BPBATAM_GATEWAY_ENDPOINT: 'Rissets',
+    BPBATAM_GATEWAY_ENABLED: 'true',
     OPENID_ISSUER: issuer,
     BPBATAM_BRIDGE_URL: 'http://router.test',
     BPBATAM_LC_CLIENT_ID: 'test-service',

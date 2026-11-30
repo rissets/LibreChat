@@ -29,11 +29,20 @@ let mockHasPermission = true;
 let mockCanView = true;
 let mockPermissionsLoading = false;
 const mockSelectAgent = jest.fn();
-let mockAgentPanelContext = {
+let mockAgentPanelContext: {
+  activePanel: string;
+  agentsConfig: { allowedProviders: string[] };
+  setActivePanel: jest.Mock;
+  endpointsConfig: Record<string, unknown>;
+  startupConfig?: { managedControlPlane?: boolean };
+  setCurrentAgentId: jest.Mock;
+  agent_id: string | undefined;
+} = {
   activePanel: 'builder',
   agentsConfig: { allowedProviders: [] as string[] },
   setActivePanel: jest.fn(),
   endpointsConfig: {},
+  startupConfig: undefined,
   setCurrentAgentId: jest.fn(),
   agent_id: 'agent-123' as string | undefined,
 };
@@ -1462,6 +1471,72 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
 
           await waitFor(() => expect(mockUpdateAgent).toHaveBeenCalledTimes(1));
           expect(mockUpdateAgent.mock.calls[0][0].data).toHaveProperty('instructionsPrompt', link);
+        });
+      });
+
+      describe('Managed LiteLLM providers and legacy Rissets reset', () => {
+        it('clears legacy Rissets provider and model to empty in managed control plane mode', async () => {
+          const { mockUseGetAgentByIdQuery } = setupMocks();
+          mockAgentQuery(mockUseGetAgentByIdQuery, {
+            id: 'agent_legacy',
+            provider: 'Rissets',
+            model: 'batam-0.1',
+          });
+          mockAgentPanelContext = {
+            ...mockAgentPanelContext,
+            endpointsConfig: { HelloDigi: {} },
+            startupConfig: { managedControlPlane: true },
+          };
+          mockModelsQuery = {
+            data: { HelloDigi: ['deepseek-v4.1-flash'] },
+            isFetchedAfterMount: true,
+            isSuccess: true,
+          };
+
+          const Wrapper = createWrapper();
+          render(<AgentPanel />, { wrapper: Wrapper });
+
+          await waitFor(() => {
+            expect(capturedFormMethods?.getValues('provider')).toEqual({ label: '', value: '' });
+            expect(capturedFormMethods?.getValues('model')).toBe('');
+          });
+        });
+
+        it('exposes all LiteLLM catalog providers to ADMIN users in Agent Builder', async () => {
+          mockUserRole = 'ADMIN';
+          const { mockUseGetAgentByIdQuery } = setupMocks();
+          mockUseGetAgentByIdQuery.mockReturnValue({
+            data: undefined,
+            isInitialLoading: false,
+            isError: false,
+          } as any);
+          mockAgentPanelContext = {
+            ...mockAgentPanelContext,
+            activePanel: 'model',
+            agent_id: undefined,
+            endpointsConfig: { HelloDigi: {} },
+            startupConfig: { managedControlPlane: true },
+          };
+          mockModelsQuery = {
+            data: {
+              HelloDigi: ['deepseek-v4.1-flash'],
+              OpenAI: ['gpt-4o'],
+            },
+            isFetchedAfterMount: true,
+            isSuccess: true,
+          };
+
+          const Wrapper = createWrapper();
+          render(<AgentPanel />, { wrapper: Wrapper });
+
+          await waitFor(() => {
+            expect((mockModelPanelProps as { providers?: Array<{ value: string }> })?.providers).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ value: 'HelloDigi' }),
+                expect.objectContaining({ value: 'OpenAI' }),
+              ]),
+            );
+          });
         });
       });
     });

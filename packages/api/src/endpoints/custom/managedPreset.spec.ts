@@ -4,13 +4,17 @@ import type { BaseInitializeParams } from '~/types';
 import type { LoadAgentParams, LoadAgentDeps } from '~/agents/load';
 
 jest.mock('~/gateway', () => ({
+  isAuthorizedAdminAgentModel: () => false,
   resolveManagedCredential: async () => ({
     key: 'subject-bound-key',
     baseURL: 'https://router.test/v1',
     models: ['batam-0.1-flash'],
   }),
 }));
-jest.mock('~/gateway/config', () => ({ gatewayConfig: () => ({ endpoint: 'Rissets' }) }));
+jest.mock('~/gateway/config', () => ({
+  gatewayConfig: () => ({ endpoint: 'HelloDigi', bridgeURL: 'https://router.test/api/bpbatam' }),
+  gatewayInferenceBaseURL: () => 'https://router.test/v1',
+}));
 jest.mock('~/app/config', () => ({
   getCustomEndpointConfig: () => ({
     apiKey: 'deployment-only',
@@ -36,7 +40,7 @@ it.each([true, undefined])(
     const saved = { ...modelParameters, useResponsesApi };
     const result = await initializeCustom({
       req: request(),
-      endpoint: 'Rissets',
+      endpoint: 'HelloDigi',
       model_parameters: saved,
       db: {},
     } as unknown as BaseInitializeParams);
@@ -50,7 +54,7 @@ it.each([true, undefined])(
 );
 it('preserves preset web search as the normal permission-gated BPChat tool', async () => {
   const result = await loadEphemeralAgent(
-    { req: request(), endpoint: 'Rissets', model_parameters: modelParameters } as unknown as Omit<
+    { req: request(), endpoint: 'HelloDigi', model_parameters: modelParameters } as unknown as Omit<
       LoadAgentParams,
       'agent_id'
     >,
@@ -64,7 +68,7 @@ it('respects explicit tool opt-out and meeting restrictions', async () => {
     { ...request(), nativeMeetingContext: { allowedTools: [] } },
   ]) {
     const result = await loadEphemeralAgent(
-      { req, endpoint: 'Rissets', model_parameters: modelParameters } as unknown as Omit<
+      { req, endpoint: 'HelloDigi', model_parameters: modelParameters } as unknown as Omit<
         LoadAgentParams,
         'agent_id'
       >,

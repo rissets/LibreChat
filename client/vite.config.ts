@@ -75,6 +75,16 @@ export default defineConfig(({ command }) => ({
   plugins: [
     react(),
     {
+      name: 'mermaid-fastdom-commonjs',
+      enforce: 'pre',
+      // FastDom picks ambient AMD before CommonJS; Monaco's loader owns that global.
+      transform(code, id) {
+        if (/\/node_modules\/fastdom\/(?:fastdom|extensions\/fastdom-promised)\.js$/.test(id)) {
+          return `const define = undefined;\n${code}`;
+        }
+      },
+    },
+    {
       name: 'node-polyfills-shims-resolver',
       resolveId(id) {
         return NODE_POLYFILL_SHIMS[id] ?? null;

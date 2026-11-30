@@ -22,6 +22,7 @@ import type {
 } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import { getToolOptionsLimitError } from './options';
+import { resolveAdminAgentModelAuthorization } from '~/gateway';
 
 /**
  * Permissive Request alias used by {@link validateAgentModel}. Accepts either
@@ -869,6 +870,14 @@ export interface ValidateAgentModelParams {
     errorMessage: Record<string, unknown>,
     score?: number | string,
   ) => Promise<void>;
+  getUserById?: (id: string) => Promise<{ role?: string } | null>;
+  checkPermission?: (params: {
+    userId: string;
+    role?: string;
+    resourceType: import('librechat-data-provider').ResourceType;
+    resourceId: unknown;
+    requiredPermission: number;
+  }) => Promise<boolean>;
 }
 
 interface ValidateAgentModelResult {
@@ -911,6 +920,22 @@ export async function validateAgentModel(
   }
 
   const availableModels = modelsConfig[resolveModelCatalogKey(endpoint, modelsConfig)];
+  const validModel = Boolean(availableModels?.find((availableModel) => availableModel === model));
+
+  if (validModel) {
+    return { isValid: true };
+  }
+
+  const adminAuthorized = await resolveAdminAgentModelAuthorization({
+    user: (req as LooseRequest & { user?: Record<string, unknown> }).user,
+    agent,
+    getUserById: params.getUserById,
+    checkPermission: params.checkPermission,
+  });
+  if (adminAuthorized) {
+    return { isValid: true };
+  }
+
   if (!availableModels) {
     return {
       isValid: false,
@@ -918,12 +943,6 @@ export async function validateAgentModel(
         message: `{ "type": "${ErrorTypes.ENDPOINT_MODELS_NOT_LOADED}", "info": "${endpoint}" }`,
       },
     };
-  }
-
-  const validModel = !!availableModels.find((availableModel) => availableModel === model);
-
-  if (validModel) {
-    return { isValid: true };
   }
 
   const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};

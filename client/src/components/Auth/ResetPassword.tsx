@@ -137,14 +137,14 @@ function ResetPassword() {
       <div className="mt-6">
         <Button
           type="submit"
-          aria-label={localize('com_auth_submit_registration')}
+          aria-label={localize('com_auth_reset_password')}
           disabled={!!errors.password || !!errors.confirm_password || isSubmitting}
           variant="submit"
           shape="soft"
           size="auth"
           className="w-full"
         >
-          {isSubmitting ? <Spinner /> : localize('com_auth_continue')}
+          {isSubmitting ? <Spinner /> : localize('com_auth_reset_password')}
         </Button>
       </div>
     </form>

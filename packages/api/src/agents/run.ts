@@ -6,6 +6,7 @@ import { Run, Providers, Constants, GraphEvents, HookRegistry } from '@librechat
 import {
   KnownEndpoints,
   EModelEndpoint,
+  isAgentsEndpoint,
   ReasoningEffort,
   MAX_SUBAGENT_DEPTH,
   MAX_SUBAGENT_RUN_CONFIGS,
@@ -1358,7 +1359,9 @@ function shapeSummarizationConfig(
 ) {
   const managed = gatewayConfig();
   if (managed) {
-    if (agentEndpoint !== managed.endpoint) throw new Error('MANAGED_ENDPOINT_REQUIRED');
+    if (!agentEndpoint || isAgentsEndpoint(agentEndpoint)) {
+      throw new Error('MANAGED_ENDPOINT_REQUIRED');
+    }
     // Summaries reuse the initialized subject credential and the pinned router transport.
     const allowed = new Set([
       'temperature',
@@ -1373,7 +1376,7 @@ function shapeSummarizationConfig(
     ]);
     config = {
       ...config,
-      provider: managed.endpoint,
+      provider: agentEndpoint,
       parameters: Object.fromEntries(
         Object.entries(config?.parameters ?? {}).filter(([key]) => allowed.has(key)),
       ),

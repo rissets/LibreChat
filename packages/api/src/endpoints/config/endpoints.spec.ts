@@ -15,14 +15,37 @@ import type { ServerRequest } from '~/types';
 import { createEndpointsConfigService } from './endpoints';
 import { createAppConfigService } from '~/app/service';
 
-test('managed deployment exposes only its assigned-model endpoint and governed agents', async () => {
+test('managed deployment exposes only dynamic LiteLLM providers and governed agents without hardcoded Rissets', async () => {
   const before = { ...process.env };
   Object.assign(process.env, {
-    BPBATAM_GATEWAY_ENDPOINT: 'Rissets',
+    BPBATAM_GATEWAY_ENABLED: 'true',
     OPENID_ISSUER: 'https://identity.test/realms/bp',
     BPBATAM_BRIDGE_URL: 'https://router.test/api/bpbatam',
     BPBATAM_LC_CLIENT_ID: 'lc-test',
     BPBATAM_LC_CLIENT_SECRET: 'synthetic-client-secret',
+  });
+  const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/token')) {
+      return new Response(JSON.stringify({ access_token: 'svc-tok', expires_in: 60 }), {
+        status: 200,
+      });
+    }
+    if (url.includes('/admin/realms/')) {
+      return new Response(JSON.stringify({ enabled: true }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        subject: '00000000-0000-4000-8000-000000000001',
+        issuer: 'https://identity.test/realms/bp',
+        key: 'sk-bp-test',
+        offers: [
+          { id: 'deepseek-v4.1-flash', provider: 'HelloDigi', capabilities: ['chat'] },
+          { id: 'batam-0.1', provider: 'LiteLLM', capabilities: ['chat'] },
+        ],
+      }),
+      { status: 200 },
+    );
   });
   try {
     const service = createEndpointsConfigService(
@@ -32,17 +55,27 @@ test('managed deployment exposes only its assigned-model endpoint and governed a
           google: { order: 1 },
           anthropic: { order: 2 },
           OpenRouter: { userProvide: true },
-          Rissets: { userProvide: true, userProvideURL: true },
           agents: { allowedProviders: ['openAI', 'google'] },
         }),
       }),
     );
-    const result = await service.getEndpointsConfig(fakeReq());
+    const result = await service.getEndpointsConfig(
+      fakeReq({
+        user: {
+          id: 'u1',
+          role: 'USER',
+          openidId: '00000000-0000-4000-8000-000000000001',
+          openidIssuer: 'https://identity.test/realms/bp',
+        } as unknown as ServerRequest['user'],
+      }),
+    );
     if (!result) throw new Error('Managed endpoint config missing');
-    expect(Object.keys(result).sort()).toEqual(['Rissets', 'agents']);
-    expect(result.Rissets).toMatchObject({ userProvide: false, userProvideURL: false });
-    expect(result.agents).toMatchObject({ allowedProviders: ['Rissets'] });
+    expect(Object.keys(result).sort()).toEqual(['HelloDigi', 'LiteLLM', 'agents']);
+    expect(result.HelloDigi).toMatchObject({ userProvide: false, userProvideURL: false });
+    expect(result.LiteLLM).toMatchObject({ userProvide: false, userProvideURL: false });
+    expect(result.agents).toMatchObject({ allowedProviders: ['HelloDigi', 'LiteLLM'] });
   } finally {
+    fetchSpy.mockRestore();
     process.env = before;
   }
 });

@@ -897,7 +897,43 @@ describe('resolveNativeMeetingTurnContext and enforceTurn', () => {
         { config: () => config },
       ),
     ).rejects.toMatchObject({ code: 'PRINCIPAL_DISABLED', status: 403 });
+    await expect(
+      resolveNativeMeetingTurnContext(
+        { conversationId, user, endpoint: 'agents', model: 'bpbatam/qwen-local' },
+        { config: () => config },
+      ),
+    ).rejects.toMatchObject({ code: 'MANAGED_ENDPOINT_REQUIRED', status: 403 });
     expect(cpCalls).toHaveLength(0);
+  });
+
+  it('allows a managed catalog provider endpoint matching the assigned offer provider', async () => {
+    const { config, user } = setupTurnResolver();
+    const baseFetch = config.fetch;
+    config.fetch = Object.assign(
+      async (url: Parameters<typeof fetch>[0], options?: Parameters<typeof fetch>[1]) => {
+        if (String(url).includes('/resolve?subject=')) {
+          return Response.json({
+            subject: user.openidId,
+            issuer: user.openidIssuer,
+            key: 'router-subject-key',
+            offers: [{ id: 'deepseek-v4.1-flash', provider: 'HelloDigi', capabilities: ['chat'] }],
+          });
+        }
+        return baseFetch(url, options);
+      },
+      { preconnect: () => undefined },
+    );
+    const resolved = await resolveNativeMeetingTurnContext(
+      {
+        conversationId,
+        user,
+        endpoint: 'HelloDigi',
+        model: 'deepseek-v4.1-flash',
+        policy: { environment: 'production', localityVerified: true },
+      },
+      { config: () => config },
+    );
+    expect(resolved).toMatchObject({ endpoint: 'HelloDigi', model: 'deepseek-v4.1-flash' });
   });
 
   it('fails closed on revoked session, governance denial, mismatched owner, lifecycle removal, and policy failure without logging raw content', async () => {

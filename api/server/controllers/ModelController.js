@@ -9,7 +9,10 @@ async function loadModels(req) {
     loadDefaultModels(req),
     loadConfigModels(req),
   ]);
-  return combineManagedModels(req.user, defaultModelsConfig, customModelsConfig);
+  const includeAllForAdmin = req.query?.catalog === 'all' && req.user?.role === 'ADMIN';
+  return combineManagedModels(req.user, defaultModelsConfig, customModelsConfig, {
+    includeAllForAdmin,
+  });
 }
 
 async function modelController(req, res) {

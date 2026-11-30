@@ -91,7 +91,12 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
 
   return async function loadConfigModels(req: ServerRequest): Promise<TModelsConfig> {
     // Admin config catalogs resolve a synthetic scope with no user id or stored user key.
-    const managed = req.user?.id ? await managedModelCatalog(req.user) : null;
+    const includeAllForAdmin =
+      (req as ServerRequest & { query?: Record<string, unknown> }).query?.catalog === 'all' &&
+      req.user?.role === 'ADMIN';
+    const managed = req.user?.id
+      ? await managedModelCatalog(req.user, { includeAllForAdmin })
+      : null;
     if (managed) return managed;
     const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
     if (!appConfig) {

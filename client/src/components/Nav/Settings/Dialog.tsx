@@ -1,6 +1,5 @@
-import { useAtom } from 'jotai';
-import { settingsTabAtom } from '../Settings';
 import { useState } from 'react';
+import { useAtom } from 'jotai';
 import * as Tabs from '@radix-ui/react-tabs';
 import { X, ChevronLeft } from 'lucide-react';
 import { SettingsTabValues } from 'librechat-data-provider';
@@ -15,6 +14,7 @@ import {
 import type { TDialogProps } from '~/common';
 import type { SettingsTab } from './types';
 import { useSettingsContext } from './context';
+import { settingsTabAtom } from '../Settings';
 import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import Content from './Content';
@@ -76,8 +76,10 @@ export default function SettingsDialog({ open, onOpenChange }: TDialogProps) {
                 /** Headless UI panel, so it bypasses the shared dialog primitives
                  *  and needs the contrast edge declared here. `shadow-2xl` is a
                  *  black shadow with nothing to separate against on a black canvas. */
-                'bg-surface-dialog border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex max-h-[85vh] w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke) shadow-2xl',
-                !isSmallScreen && 'h-[85vh] w-[56.25rem] max-w-[calc(100vw-4rem)]',
+                'bg-surface-dialog border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke) shadow-2xl',
+                isSmallScreen
+                  ? 'max-h-[85dvh]'
+                  : 'h-[90dvh] w-[56.25rem] max-w-[calc(100vw-4rem)]',
               )}
             >
               <DialogTitle
@@ -135,7 +137,15 @@ export default function SettingsDialog({ open, onOpenChange }: TDialogProps) {
                     />
                   )}
                   {showContent && (
-                    <div className={cn('flex-1 overflow-y-auto', !isSmallScreen && 'pe-1')}>
+                    <div
+                      role="region"
+                      aria-label={localize(activeMeta?.labelKey ?? 'com_nav_settings')}
+                      tabIndex={0}
+                      className={cn(
+                        'focus-visible:outline-ring-primary min-h-0 flex-1 scrollbar-gutter-stable overflow-y-auto pb-4 focus-visible:outline',
+                        !isSmallScreen && 'pe-1',
+                      )}
+                    >
                       {searching ? (
                         <Content activeTab={effectiveTab} query={query} ctx={ctx} />
                       ) : (

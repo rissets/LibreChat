@@ -46,9 +46,36 @@ describe('formatToolContent', () => {
 
       const [content, artifacts] = formatToolContent(result, 'unknown' as t.Provider);
 
-      expect(artifacts).toBeUndefined();
+      expect(artifacts).toEqual({
+        content: [],
+        imageAttachments: [
+          { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAA...' } },
+        ],
+      });
       expect(content).toContain('iVBORw0KGgoAAAA...');
       expect(content).toContain('image/png');
+    });
+  });
+
+  it('preserves standalone and embedded DigiPod images for display without vision input', () => {
+    const result: t.MCPToolCallResponse = {
+      content: [
+        { type: 'text', text: 'Preview ready' },
+        { type: 'image', data: 'aW1hZ2U=', mimeType: 'image/png' },
+        {
+          type: 'resource',
+          resource: { uri: 'file:///preview.jpg', mimeType: 'image/jpeg', blob: 'aW1hZ2U=' },
+        },
+      ],
+    };
+    const [content, artifact] = formatToolContent(result, 'digipod' as t.Provider);
+    expect(content).toContain('Preview ready');
+    expect(artifact).toEqual({
+      content: [],
+      imageAttachments: [
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,aW1hZ2U=' } },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,aW1hZ2U=' } },
+      ],
     });
   });
 
@@ -1340,7 +1367,8 @@ describe('formatToolContent', () => {
       });
 
       expect(artifacts?.ui_resources).toBeUndefined();
-      expect(artifacts?.content).toBeUndefined();
+      expect(artifacts?.content).toEqual([]);
+      expect(artifacts?.imageAttachments).toHaveLength(1);
       expect(content).toContain('base64data');
     });
 
@@ -1361,7 +1389,8 @@ describe('formatToolContent', () => {
       expect(content).toContain('base64data');
       expect(content).toContain(`UI Resource Marker: \\ui{${resource?.resourceId}}`);
       expect(content.split(`UI Resource Marker: \\ui{${resource?.resourceId}}`)).toHaveLength(2);
-      expect(artifacts?.content).toBeUndefined();
+      expect(artifacts?.content).toEqual([]);
+      expect(artifacts?.imageAttachments).toHaveLength(1);
       expect(resource).toMatchObject({ uri: 'ui://legacy', mimeType: 'text/html' });
     });
 
@@ -1382,7 +1411,8 @@ describe('formatToolContent', () => {
       const [content, artifacts] = formatToolContent(result, 'vertexai' as t.Provider);
 
       expect(content).toContain('data:image/png;base64,aW1hZ2U=');
-      expect(artifacts?.content).toBeUndefined();
+      expect(artifacts?.content).toEqual([]);
+      expect(artifacts?.imageAttachments).toHaveLength(1);
       expect(artifacts?.ui_resources?.data).toHaveLength(1);
     });
 

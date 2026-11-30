@@ -9,6 +9,7 @@ import {
   canToolResourceConsume,
   paramEndpoints,
   isAgentsEndpoint,
+  isEphemeralAgentId,
   AgentCapabilities,
   resolveAllowedStatefulCodeEnvironments,
   hasActivePiiFields,
@@ -142,6 +143,7 @@ import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isFatalAgentInitializationError } from './errors';
+import { resolveAdminAgentModelAuthorization } from '~/gateway';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
 import { resolveAgentCodeExecution } from '~/code/agent';
@@ -1205,6 +1207,16 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   /** Resolves a role by name for the tool role-permission grants. Optional: when
    *  absent the role half of the web-search gate is not applied. */
   getRoleByName?: CheckAccessParams['getRoleByName'];
+  /** Resolves an agent author record when checking admin-owned read-only shared agents. */
+  getUserById?: (id: string) => Promise<{ role?: string } | null>;
+  /** Checks agent EDIT permission when evaluating admin-owned read-only shared agents. */
+  checkPermission?: (params: {
+    userId: string;
+    role?: string;
+    resourceType: import('librechat-data-provider').ResourceType;
+    resourceId: unknown;
+    requiredPermission: number;
+  }) => Promise<boolean>;
 }
 
 /**
@@ -1455,7 +1467,16 @@ export async function initializeAgent(
   if (servedProvider !== agent.provider) {
     agent.provider = servedProvider;
   }
+  const adminAgentModelAuthorized =
+    !isEphemeralAgentId(agent.id) &&
+    (await resolveAdminAgentModelAuthorization({
+      user,
+      agent,
+      getUserById: db.getUserById,
+      checkPermission: db.checkPermission,
+    }));
   if (
+    !adminAgentModelAuthorized &&
     isAgentsEndpoint(endpointOption?.endpoint) &&
     allowedProviders.size > 0 &&
     !allowedProviders.has(agent.provider)
