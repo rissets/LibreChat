@@ -301,4 +301,41 @@ describe('createOAuthHandler', () => {
       expect.any(Number),
     );
   });
+
+  it('sets openid_id_token with secure: true when DOMAIN_SERVER uses https://', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.DOMAIN_SERVER = 'https://devai.bpbatam.go.id';
+    process.env.OPENID_REUSE_TOKENS = 'false';
+    mockShouldUseSecureCookie.mockReturnValue(false);
+    mockIsAdminPanelRedirect.mockReturnValue(false);
+
+    const handler = createOAuthHandler('https://devai.bpbatam.go.id');
+    const req = buildReq({
+      session: {},
+      user: {
+        _id: 'user-123',
+        email: 'admin@example.com',
+        provider: 'openid',
+        tokenset: {
+          refresh_token: 'openid-refresh-token',
+          access_token: 'openid-access-token',
+          id_token: 'openid-id-token',
+        },
+      },
+    });
+    const res = buildRes();
+
+    await handler(req, res, jest.fn());
+
+    expect(res.cookie).toHaveBeenCalledWith(
+      'openid_id_token',
+      'openid-id-token',
+      expect.objectContaining({
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: true,
+        path: '/',
+      }),
+    );
+  });
 });

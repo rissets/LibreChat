@@ -254,7 +254,6 @@ describe('regenerateBackupCodes', () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({
       backupCodes: PLAIN_CODES,
-      backupCodesHash: CODE_OBJECTS,
     });
   });
 
@@ -293,7 +292,7 @@ describe('regenerateBackupCodes', () => {
     expect(res.json).toHaveBeenCalledWith({ message: 'Invalid token or backup code' });
   });
 
-  it('includes backupCodesHash in response', async () => {
+  it('omits backupCodesHash from response (VA-34)', async () => {
     const req = { user: { id: 'user1' }, body: { token: '123456' } };
     const res = createRes();
     mockGetUserById.mockResolvedValue({
@@ -307,26 +306,23 @@ describe('regenerateBackupCodes', () => {
     await regenerateBackupCodes(req, res);
 
     const responseBody = res.json.mock.calls[0][0];
-    expect(responseBody).toHaveProperty('backupCodesHash', CODE_OBJECTS);
-    expect(responseBody).toHaveProperty('backupCodes', PLAIN_CODES);
+    expect(responseBody).not.toHaveProperty('backupCodesHash');
+    expect(responseBody).toEqual({ backupCodes: PLAIN_CODES });
   });
 
-  it('allows regeneration without token when 2FA is not enabled', async () => {
+  it('rejects regeneration with 400 when 2FA is not enabled (VA-34)', async () => {
     const req = { user: { id: 'user1' }, body: {} };
     const res = createRes();
     mockGetUserById.mockResolvedValue({
       _id: 'user1',
       twoFactorEnabled: false,
     });
-    mockUpdateUser.mockResolvedValue({});
 
     await regenerateBackupCodes(req, res);
 
     expect(mockVerifyOTPOrBackupCode).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({
-      backupCodes: PLAIN_CODES,
-      backupCodesHash: CODE_OBJECTS,
-    });
+    expect(mockUpdateUser).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith({ message: '2FA is not enabled for this user' });
   });
 });

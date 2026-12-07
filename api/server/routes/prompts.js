@@ -1,4 +1,6 @@
+const { randomUUID } = require('node:crypto');
 const express = require('express');
+const { logger, tenantStorage } = require('@librechat/data-schemas');
 const {
   generateCheckAccess,
   createPromptService,
@@ -56,7 +58,113 @@ router.get(
   handlers.getPromptGroup,
 );
 router.get('/all', configMiddleware, handlers.listAllPromptGroups);
-router.get('/groups', configMiddleware, handlers.listPromptGroups);
+const DEFAULT_PROMPT_GROUPS_PAGE_SIZE = 10;
+const MAX_PROMPT_GROUPS_PAGE_SIZE = 100;
+
+function getCorrelationRequestId(req) {
+  return (
+    req.requestId ||
+    tenantStorage?.getStore?.()?.requestId ||
+    req.id ||
+    randomUUID()
+  );
+}
+
+function parsePositivePageSize(raw) {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) {
+    return null;
+  }
+  const parsed = Number(value.trim());
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_PROMPT_GROUPS_PAGE_SIZE) {
+    return null;
+  }
+  return parsed;
+}
+
+const listPromptGroupsSafe = async (req, res) => {
+  const requestId = getCorrelationRequestId(req);
+  const normalizedQuery = { ...(req.query ?? {}) };
+  const hasLimit = normalizedQuery.limit != null && normalizedQuery.limit !== '';
+  const hasPageSize = normalizedQuery.pageSize != null && normalizedQuery.pageSize !== '';
+
+  if (hasLimit) {
+    const parsedLimit = parsePositivePageSize(normalizedQuery.limit);
+    if (parsedLimit == null) {
+      return res.status(400).json({
+        error: 'Invalid pagination parameter: limit must be an integer between 1 and 100',
+        code: 'INVALID_PAGINATION',
+        request_id: requestId,
+      });
+    }
+    normalizedQuery.limit = String(parsedLimit);
+  }
+
+  if (hasPageSize) {
+    const parsedPageSize = parsePositivePageSize(normalizedQuery.pageSize);
+    if (parsedPageSize == null) {
+      return res.status(400).json({
+        error: 'Invalid pagination parameter: pageSize must be an integer between 1 and 100',
+        code: 'INVALID_PAGINATION',
+        request_id: requestId,
+      });
+    }
+    normalizedQuery.pageSize = String(parsedPageSize);
+  }
+
+  if (!hasLimit && !hasPageSize) {
+    normalizedQuery.pageSize = String(DEFAULT_PROMPT_GROUPS_PAGE_SIZE);
+  }
+
+  const reqWithNormalizedQuery = Object.create(req, {
+    query: {
+      value: normalizedQuery,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    },
+  });
+
+  const originalStatus = res.status.bind(res);
+  const originalSend = res.send.bind(res);
+  let capturedStatus = 200;
+  res.status = (code) => {
+    capturedStatus = code;
+    return originalStatus(code);
+  };
+  res.send = (body) => {
+    res.status = originalStatus;
+    res.send = originalSend;
+    if (capturedStatus >= 500) {
+      res.set('Cache-Control', 'no-store');
+      return res.json({
+        error: 'Error getting prompt groups',
+        code: 'PROMPT_GROUPS_UNAVAILABLE',
+        request_id: requestId,
+      });
+    }
+    return originalSend(body);
+  };
+
+  try {
+    return await handlers.listPromptGroups(reqWithNormalizedQuery, res);
+  } catch (error) {
+    res.status = originalStatus;
+    res.send = originalSend;
+    logger.error('[prompts] listPromptGroups failed', { requestId, err: error });
+    res.set('Cache-Control', 'no-store');
+    return originalStatus(500).json({
+      error: 'Error getting prompt groups',
+      code: 'PROMPT_GROUPS_UNAVAILABLE',
+      request_id: requestId,
+    });
+  } finally {
+    res.status = originalStatus;
+    res.send = originalSend;
+  }
+};
+
+router.get('/groups', configMiddleware, listPromptGroupsSafe);
 
 router.post('/', checkPromptCreate, configMiddleware, handlers.createPromptGroup);
 router.post(

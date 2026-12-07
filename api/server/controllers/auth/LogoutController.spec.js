@@ -235,7 +235,7 @@ describe('LogoutController', () => {
   });
 
   describe('end_session_endpoint not in metadata', () => {
-    it('warns and returns no redirect when end_session_endpoint is missing', async () => {
+    it('warns and returns upstream logout metadata/warning flag when end_session_endpoint is missing (VA-37)', async () => {
       mockGetOpenIdConfig.mockReturnValue({
         serverMetadata: () => ({}),
       });
@@ -246,9 +246,55 @@ describe('LogoutController', () => {
 
       const body = res.send.mock.calls[0][0];
       expect(body.redirect).toBeUndefined();
+      expect(body.upstreamLogoutPropagated).toBe(false);
+      expect(body.upstreamLogoutWarning).toBe('UPSTREAM_END_SESSION_UNAVAILABLE');
+      expect(body.warning).toContain('end_session_endpoint');
       expect(mockLogger.warn).toHaveBeenCalledWith(
         expect.stringContaining('end_session_endpoint not found'),
       );
+    });
+
+    it('returns upstream logout warning alongside Keycloak redirect when B-Pass lacks end_session_endpoint (VA-37)', async () => {
+      delete process.env.BPBATAM_UPSTREAM_END_SESSION_SUPPORTED;
+      mockIsEnabled.mockImplementation((v) => v === 'true');
+      const req = buildReq({
+        session: {
+          bpassLogin: true,
+          openidTokens: { refreshToken: 'srt', idToken: 'small-id-token' },
+          destroy: jest.fn(),
+        },
+      });
+      const res = buildRes();
+
+      await logoutController(req, res);
+
+      const body = res.send.mock.calls[0][0];
+      expect(body.redirect).toContain('https://idp.example.com/logout');
+      expect(body.upstreamLogoutPropagated).toBe(false);
+      expect(body.upstreamLogoutWarning).toBe('UPSTREAM_END_SESSION_UNAVAILABLE');
+      expect(body.warning).toContain('end_session_endpoint');
+      expect(req.session.bpassLogin).toBeUndefined();
+    });
+
+    it('marks upstreamLogoutPropagated=true when B-Pass end_session support is explicitly enabled', async () => {
+      process.env.BPBATAM_UPSTREAM_END_SESSION_SUPPORTED = 'true';
+      mockIsEnabled.mockImplementation((v) => v === 'true');
+      const req = buildReq({
+        session: {
+          bpassLogin: true,
+          openidTokens: { refreshToken: 'srt', idToken: 'small-id-token' },
+          destroy: jest.fn(),
+        },
+      });
+      const res = buildRes();
+
+      await logoutController(req, res);
+
+      const body = res.send.mock.calls[0][0];
+      expect(body.redirect).toContain('https://idp.example.com/logout');
+      expect(body.upstreamLogoutPropagated).toBe(true);
+      expect(body.upstreamLogoutWarning).toBeUndefined();
+      expect(body.warning).toBeUndefined();
     });
   });
 

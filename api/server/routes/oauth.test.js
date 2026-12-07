@@ -12,12 +12,6 @@ const mockLogger = {
 };
 
 const mockOAuthHandler = jest.fn((_req, res) => res.status(204).end());
-const mockOpenIDCallbackMiddleware = jest.fn((_req, _res, next) => next());
-let mockOpenIDCallbackAuthenticatorOptions;
-const mockCreateOpenIDCallbackAuthenticator = jest.fn((options) => {
-  mockOpenIDCallbackAuthenticatorOptions = options;
-  return mockOpenIDCallbackMiddleware;
-});
 const mockBuildOAuthFailureLog = jest.fn(({ provider, req, err, info, defaultMessage }) => ({
   provider,
   code: err?.code ?? info?.code ?? info?.error ?? req.query?.error,
@@ -48,7 +42,16 @@ const mockGetOAuthFailureMessage = jest.fn(
 const mockRedirectToAuthFailure = jest.fn((res, { clientDomain, authFailedError }) =>
   res.redirect(`${clientDomain}/login?redirect=false&error=${authFailedError}`),
 );
-const mockPassportAuthenticate = jest.fn(() => (_req, _res, next) => next());
+let nextOpenIDCallbackArgs = [null, { _id: 'user-1', provider: 'openid' }, {}];
+const mockPassportAuthenticate = jest.fn((strategy, _options, callback) => (req, res, next) => {
+  if (typeof callback === 'function') {
+    return callback(...nextOpenIDCallbackArgs);
+  }
+  if (strategy === 'openid') {
+    return res.status(204).end();
+  }
+  return next();
+});
 
 jest.mock('passport', () => ({
   authenticate: (...args) => mockPassportAuthenticate(...args),
@@ -71,7 +74,6 @@ jest.mock('librechat-data-provider', () => ({
 
 jest.mock('@librechat/api', () => ({
   buildOAuthFailureLog: (...args) => mockBuildOAuthFailureLog(...args),
-  createOpenIDCallbackAuthenticator: (...args) => mockCreateOpenIDCallbackAuthenticator(...args),
   createSetBalanceConfig: jest.fn(() => (_req, _res, next) => next()),
   getOAuthFailureMessage: (...args) => mockGetOAuthFailureMessage(...args),
   redirectToAuthFailure: (...args) => mockRedirectToAuthFailure(...args),
@@ -138,17 +140,15 @@ describe('OAuth route failure logging', () => {
     mockLogger.error.mockClear();
     mockLogger.info.mockClear();
     mockLogger.debug.mockClear();
-    mockOAuthHandler.mockClear();
-    mockOpenIDCallbackMiddleware.mockClear();
+    mockOAuthHandler.mockReset();
+    mockOAuthHandler.mockImplementation((_req, res) => res.status(204).end());
     mockBuildOAuthFailureLog.mockClear();
     mockGetOAuthFailureMessage.mockClear();
     mockRedirectToAuthFailure.mockClear();
     mockPassportAuthenticate.mockClear();
     mockOAuthLimiter.mockClear();
     mockMarkOAuthNavigation.mockClear();
-    mockOpenIDCallbackAuthenticatorOptions = undefined;
-    mockPassportAuthenticate.mockImplementation(() => (_req, _res, next) => next());
-    mockOpenIDCallbackMiddleware.mockImplementation((_req, _res, next) => next());
+    nextOpenIDCallbackArgs = [null, { _id: 'user-1', provider: 'openid' }, {}];
   });
 
   it('marks OAuth requests as browser navigations so rejections can redirect', async () => {
@@ -160,25 +160,87 @@ describe('OAuth route failure logging', () => {
     expect(mockOAuthHandler.mock.calls[0][0].isOAuthNavigation).toBe(true);
   });
 
-  it('wires the package OpenID callback middleware into the route', async () => {
+  it('authenticates openid callback via passport with session disabled and failureMessage enabled', async () => {
     const app = createApp();
 
     await request(app)
       .get('/oauth/openid/callback?code=secret-code&state=secret-state')
       .expect(204);
 
-    expect(mockOpenIDCallbackAuthenticatorOptions).toEqual({
-      passport: expect.objectContaining({ authenticate: expect.any(Function) }),
-      logger: mockLogger,
-      clientDomain: 'http://client.test',
-      authFailedError: 'auth_failed',
-    });
-    expect(mockOpenIDCallbackMiddleware).toHaveBeenCalledWith(
-      expect.any(Object),
-      expect.any(Object),
+    expect(mockPassportAuthenticate).toHaveBeenCalledWith(
+      'openid',
+      { session: false, failureMessage: true },
       expect.any(Function),
     );
     expect(mockOAuthHandler).toHaveBeenCalled();
+  });
+
+  it.each(['/oauth/openid/callback', '/oauth/sso/callback'])(
+    'redirects unprovisioned or pending B-Pass principal to access-pending route instead of 500 on %s',
+    async (callbackPath) => {
+      const pendingErr = Object.assign(new Error('PRINCIPAL_UNAVAILABLE'), {
+        code: 'PRINCIPAL_UNAVAILABLE',
+        status: 403,
+      });
+      nextOpenIDCallbackArgs = [pendingErr, false, undefined];
+
+      const app = createApp();
+      const response = await request(app)
+        .get(`${callbackPath}?code=bpass-code&state=bpass-state`)
+        .set('x-request-id', 'req-va38-1')
+        .expect(302);
+
+      expect(response.headers.location).toBe(
+        'http://client.test/login?redirect=false&error=access_pending&ref=req-va38-1',
+      );
+      expect(mockOAuthHandler).not.toHaveBeenCalled();
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        '[OAuth] OpenID principal pending or unprovisioned',
+        expect.objectContaining({
+          provider: 'openid',
+          code: 'PRINCIPAL_UNAVAILABLE',
+          request_id: 'req-va38-1',
+        }),
+      );
+    },
+  );
+
+  it('returns controlled 403 JSON for pending principal when JSON is explicitly requested', async () => {
+    nextOpenIDCallbackArgs = [
+      null,
+      false,
+      { code: 'ACCESS_PENDING', review_status: 'pending' },
+    ];
+
+    const app = createApp();
+    const response = await request(app)
+      .get('/oauth/sso/callback?code=bpass-code')
+      .set('Accept', 'application/json')
+      .set('x-request-id', 'req-va38-json')
+      .expect(403);
+
+    expect(response.body).toEqual({
+      code: 'ACCESS_PENDING',
+      message: 'Account access is pending approval or not provisioned for this organization.',
+      request_id: 'req-va38-json',
+    });
+    expect(mockOAuthHandler).not.toHaveBeenCalled();
+  });
+
+  it('catches downstream unprovisioned principal errors on callback instead of returning 500', async () => {
+    mockOAuthHandler.mockImplementationOnce((_req, _res, next) =>
+      next(Object.assign(new Error('User is not provisioned'), { code: 'USER_NOT_PROVISIONED' })),
+    );
+
+    const app = createApp();
+    const response = await request(app)
+      .get('/oauth/openid/callback?code=bpass-code')
+      .set('x-request-id', 'req-va38-downstream')
+      .expect(302);
+
+    expect(response.headers.location).toBe(
+      'http://client.test/login?redirect=false&error=access_pending&ref=req-va38-downstream',
+    );
   });
 
   it('logs structured fallback errors without using Unknown OAuth error', async () => {

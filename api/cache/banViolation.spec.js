@@ -170,4 +170,21 @@ describe('banViolation', () => {
     await banViolation(req, res, errorMessage);
     expect(errorMessage.ban).toBeFalsy();
   });
+
+  it('does not issue an IP-wide ban for NON_BROWSER violations (VA-16)', async () => {
+    const banLogs = getLogStores(ViolationTypes.BAN);
+    req.ip = '192.168.155.99';
+    await banLogs.delete(req.ip);
+    errorMessage.type = ViolationTypes.NON_BROWSER;
+    errorMessage.prev_count = 19;
+    errorMessage.violation_count = 20;
+
+    await banViolation(req, res, errorMessage);
+
+    expect(await banLogs.get(errorMessage.user_id)).toEqual(
+      expect.objectContaining({ type: ViolationTypes.NON_BROWSER, violation_count: 20 }),
+    );
+    expect(await banLogs.get(req.ip)).toBeUndefined();
+    expect(errorMessage.ban).toBe(true);
+  });
 });

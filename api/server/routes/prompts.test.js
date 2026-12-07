@@ -1653,11 +1653,43 @@ describe('Prompt Routes - response and failure compatibility', () => {
     expect(readRevision).toHaveBeenCalledTimes(2);
   });
 
-  it('returns 500 for GET /groups without limit or pageSize', async () => {
-    expect(await responseOf(request(app).get('/api/prompts/groups'))).toEqual({
-      status: 500,
-      body: { error: 'Error getting prompt groups' },
+  it('defaults pagination and returns 200 for GET /groups without limit or pageSize (VA-17)', async () => {
+    const response = await request(app).get('/api/prompts/groups').expect(200);
+    expect(response.body).toEqual(
+      expect.objectContaining({
+        pageSize: '10',
+        promptGroups: expect.any(Array),
+      }),
+    );
+  });
+
+  it('returns 400 with request_id for invalid GET /groups pagination parameters (VA-17)', async () => {
+    const response = await request(app)
+      .get('/api/prompts/groups')
+      .query({ limit: 'not-a-number' })
+      .expect(400);
+
+    expect(response.body).toEqual(
+      expect.objectContaining({
+        code: 'INVALID_PAGINATION',
+        request_id: expect.any(String),
+      }),
+    );
+  });
+
+  it('returns 500 with correlation request_id and no stack trace on GET /groups failure (VA-17)', async () => {
+    jest.spyOn(PromptGroup, 'find').mockImplementationOnce(() => {
+      throw new Error('sensitive internal db crash');
     });
+
+    const response = await request(app).get('/api/prompts/groups').expect(500);
+
+    expect(response.body).toEqual({
+      error: 'Error getting prompt groups',
+      code: 'PROMPT_GROUPS_UNAVAILABLE',
+      request_id: expect.any(String),
+    });
+    expect(JSON.stringify(response.body)).not.toContain('sensitive internal db crash');
   });
 
   it('returns the full catalog array from GET /all with the public flag', async () => {

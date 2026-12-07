@@ -1,24 +1,18 @@
 const express = require('express');
 const request = require('supertest');
 
-const mockRequireRumProxyAuth = jest.fn((_req, _res, next) => next());
+const mockRequireJwtAuth = jest.fn((req, _res, next) => {
+  req.user = { id: 'user-1', tenantId: 'tenant-1' };
+  next();
+});
 const mockIsRumProxyEnabled = jest.fn();
 const mockIsRumLogsEndpointEnabled = jest.fn(() => true);
 const mockProxyRumRequest = jest.fn((_req, res) => res.status(202).send());
-const mockRumProxyLimiter = jest.fn((_req, _res, next) => next());
 const mockGetAppConfig = jest.fn(async () => ({ config: {} }));
-const mockLimiterSetup = [];
-const mockCreateRumProxyLimiter = jest.fn((options) => {
-  mockLimiterSetup.push(['createRumProxyLimiter', options]);
-  return mockRumProxyLimiter;
-});
-const mockLimiterCache = jest.fn((prefix) => {
-  mockLimiterSetup.push(['limiterCache', prefix]);
-  return 'limiter-store';
-});
+const mockLimiterCache = jest.fn(() => undefined);
 
 jest.mock('~/server/middleware', () => ({
-  requireRumProxyAuth: (...args) => mockRequireRumProxyAuth(...args),
+  requireJwtAuth: (...args) => mockRequireJwtAuth(...args),
 }));
 
 jest.mock('~/server/services/Config/app', () => ({
@@ -34,9 +28,7 @@ jest.mock('@librechat/api', () => ({
       next(error);
     }
   },
-  getRumProxyBodyLimit: jest.fn(() => '3mb'),
   limiterCache: (...args) => mockLimiterCache(...args),
-  createRumProxyLimiter: (...args) => mockCreateRumProxyLimiter(...args),
   requireRumProxyEnabled: (_req, res, next) =>
     mockIsRumProxyEnabled()
       ? next()
@@ -50,24 +42,35 @@ jest.mock('@librechat/api', () => ({
   proxyRumRequest: (...args) => mockProxyRumRequest(...args),
 }));
 
-describe('RUM proxy routes', () => {
+describe('RUM proxy routes (VA-36)', () => {
   let app;
+  let rumRouter;
+  let userCounter = 0;
 
   beforeAll(() => {
-    const rumRouter = require('../rum');
+    rumRouter = require('../rum');
 
     app = express();
     app.use('/api/rum', rumRouter);
   });
 
   beforeEach(() => {
-    mockRequireRumProxyAuth.mockClear();
+    userCounter += 1;
+    const currentUser = `user-${userCounter}`;
+    mockRequireJwtAuth.mockReset();
+    mockRequireJwtAuth.mockImplementation((req, _res, next) => {
+      req.user = { id: currentUser, tenantId: 'tenant-1' };
+      next();
+    });
     mockIsRumProxyEnabled.mockReset();
     mockProxyRumRequest.mockClear();
-    mockRumProxyLimiter.mockClear();
     mockGetAppConfig.mockClear();
     mockIsRumLogsEndpointEnabled.mockReset();
     mockIsRumLogsEndpointEnabled.mockReturnValue(true);
+  });
+
+  afterEach(() => {
+    delete process.env.RUM_PROXY_AUTHORIZATION;
   });
 
   it('refuses logs, but not traces, when no browser log source is enabled', async () => {
@@ -88,11 +91,7 @@ describe('RUM proxy routes', () => {
     expect(mockProxyRumRequest).toHaveBeenCalledTimes(1);
   });
 
-  afterEach(() => {
-    delete process.env.RUM_PROXY_AUTHORIZATION;
-  });
-
-  it('returns 404 after auth and limiting when RUM proxy mode is disabled', async () => {
+  it('returns 404 after auth when RUM proxy mode is disabled', async () => {
     mockIsRumProxyEnabled.mockReturnValue(false);
 
     const response = await request(app)
@@ -102,14 +101,13 @@ describe('RUM proxy routes', () => {
 
     expect(response.status).toBe(404);
     expect(response.body).toEqual({ message: 'RUM proxy is not configured' });
-    expect(mockRequireRumProxyAuth).toHaveBeenCalledTimes(1);
-    expect(mockRumProxyLimiter).toHaveBeenCalledTimes(1);
+    expect(mockRequireJwtAuth).toHaveBeenCalledTimes(1);
     expect(mockGetAppConfig).toHaveBeenCalledWith({ baseOnly: true });
     expect(mockProxyRumRequest).not.toHaveBeenCalled();
   });
 
   it.each(['traces', 'logs'])(
-    'passes server authorization to the %s proxy after auth',
+    'passes server authorization to the %s proxy after JWT auth',
     async (signal) => {
       process.env.RUM_PROXY_AUTHORIZATION = 'server-only-ingestion-key';
       mockIsRumProxyEnabled.mockReturnValue(true);
@@ -120,19 +118,15 @@ describe('RUM proxy routes', () => {
         .send(Buffer.from('payload'));
 
       expect(response.status).toBe(202);
-      expect(mockRequireRumProxyAuth).toHaveBeenCalledTimes(1);
+      expect(mockRequireJwtAuth).toHaveBeenCalledTimes(1);
       expect(mockGetAppConfig).toHaveBeenCalledTimes(1);
       expect(mockGetAppConfig).toHaveBeenCalledWith({ baseOnly: true });
-      expect(mockRequireRumProxyAuth.mock.invocationCallOrder[0]).toBeLessThan(
-        mockRumProxyLimiter.mock.invocationCallOrder[0],
-      );
-      expect(mockRumProxyLimiter.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockRequireJwtAuth.mock.invocationCallOrder[0]).toBeLessThan(
         mockGetAppConfig.mock.invocationCallOrder[0],
       );
       expect(mockGetAppConfig.mock.invocationCallOrder[0]).toBeLessThan(
         mockProxyRumRequest.mock.invocationCallOrder[0],
       );
-      expect(mockProxyRumRequest).toHaveBeenCalledTimes(1);
       expect(mockProxyRumRequest).toHaveBeenCalledWith(
         expect.any(Object),
         expect.any(Object),
@@ -142,79 +136,114 @@ describe('RUM proxy routes', () => {
   );
 
   it.each(['traces', 'logs'])(
-    'does not export %s when session authentication fails',
+    'rejects unauthenticated %s requests with 401 via requireJwtAuth',
     async (signal) => {
-      process.env.RUM_PROXY_AUTHORIZATION = 'server-only-ingestion-key';
       mockIsRumProxyEnabled.mockReturnValue(true);
-      mockRequireRumProxyAuth.mockImplementationOnce((_req, res) => res.status(401).end());
+      mockRequireJwtAuth.mockImplementationOnce((_req, res) =>
+        res.status(401).json({ message: 'Unauthorized' }),
+      );
 
       const response = await request(app)
         .post(`/api/rum/v1/${signal}`)
-        .set('Content-Type', 'application/x-protobuf')
-        .send(Buffer.from('payload'));
+        .set('Content-Type', 'application/json')
+        .send({ resourceLogs: [], resourceSpans: [] });
 
       expect(response.status).toBe(401);
       expect(mockGetAppConfig).not.toHaveBeenCalled();
-      expect(mockRumProxyLimiter).not.toHaveBeenCalled();
       expect(mockProxyRumRequest).not.toHaveBeenCalled();
     },
   );
 
-  it('uses RUM-specific auth for logs as well as traces', async () => {
+  it('caps payload size at 64kb and rejects oversized JSON bodies with 413', async () => {
     mockIsRumProxyEnabled.mockReturnValue(true);
+    const oversized = { resourceLogs: [{ message: 'A'.repeat(70 * 1024) }] };
 
     const response = await request(app)
       .post('/api/rum/v1/logs')
-      .set('Content-Type', 'application/x-protobuf')
-      .send(Buffer.from('payload'));
-
-    expect(response.status).toBe(202);
-    expect(mockRequireRumProxyAuth).toHaveBeenCalledTimes(1);
-    expect(mockProxyRumRequest).toHaveBeenCalledTimes(1);
-  });
-
-  it('builds the per-user limiter on the shared limiter store', () => {
-    expect(mockLimiterSetup).toEqual([
-      ['limiterCache', 'rum_proxy_user_limiter'],
-      ['createRumProxyLimiter', { store: 'limiter-store' }],
-    ]);
-  });
-
-  it.each(['traces', 'logs'])('rate limits %s after auth and before proxying', async (signal) => {
-    mockIsRumProxyEnabled.mockReturnValue(true);
-    const order = [];
-    mockRequireRumProxyAuth.mockImplementationOnce((_req, _res, next) => {
-      order.push('auth');
-      next();
-    });
-    mockRumProxyLimiter.mockImplementationOnce((_req, res) => {
-      order.push('limit');
-      res.status(429).json({ message: 'Too many RUM telemetry requests' });
-    });
-
-    const response = await request(app)
-      .post(`/api/rum/v1/${signal}`)
       .set('Content-Type', 'application/json')
-      .send({ resourceLogs: [] });
+      .send(oversized);
 
-    expect(response.status).toBe(429);
-    expect(order).toEqual(['auth', 'limit']);
-    expect(mockGetAppConfig).not.toHaveBeenCalled();
+    expect(response.status).toBe(413);
     expect(mockProxyRumRequest).not.toHaveBeenCalled();
   });
 
-  it('skips the limiter when session authentication drops the request', async () => {
+  it('rejects invalid JSON payload schemas with 400', async () => {
     mockIsRumProxyEnabled.mockReturnValue(true);
-    mockRequireRumProxyAuth.mockImplementationOnce((_req, res) => res.status(204).end());
+
+    const arbitraryObj = await request(app)
+      .post('/api/rum/v1/logs')
+      .set('Content-Type', 'application/json')
+      .send({ probe: 'va' });
+    expect(arbitraryObj.status).toBe(400);
+
+    const rootArray = await request(app)
+      .post('/api/rum/v1/traces')
+      .set('Content-Type', 'application/json')
+      .send([{ resourceSpans: [] }]);
+    expect(rootArray.status).toBe(400);
+
+    const wrongKey = await request(app)
+      .post('/api/rum/v1/traces')
+      .set('Content-Type', 'application/json')
+      .send({ resourceLogs: [] });
+    expect(wrongKey.status).toBe(400);
+
+    expect(mockProxyRumRequest).not.toHaveBeenCalled();
+  });
+
+  it('strips control characters (CR, LF, 0x00-0x1f) from JSON telemetry before forwarding', async () => {
+    mockIsRumProxyEnabled.mockReturnValue(true);
+    let forwardedBody;
+    mockProxyRumRequest.mockImplementationOnce((req, res) => {
+      forwardedBody = req.body;
+      res.status(202).send();
+    });
 
     const response = await request(app)
       .post('/api/rum/v1/logs')
       .set('Content-Type', 'application/json')
+      .send({
+        resourceLogs: [
+          {
+            message: 'va\r\nFAKE-ENTRY\x00\x1f level=critical',
+            nested: { 'bad\nkey': 'line1\tline2\r\n' },
+          },
+        ],
+      });
+
+    expect(response.status).toBe(202);
+    expect(forwardedBody).toEqual({
+      resourceLogs: [
+        {
+          message: 'vaFAKE-ENTRY level=critical',
+          nested: { badkey: 'line1line2' },
+        },
+      ],
+    });
+  });
+
+  it('enforces a 30 requests/minute rate limit per user', async () => {
+    mockIsRumProxyEnabled.mockReturnValue(true);
+    mockRequireJwtAuth.mockImplementation((req, _res, next) => {
+      req.user = { id: 'rate-limit-user', tenantId: 'tenant-1' };
+      next();
+    });
+
+    for (let i = 0; i < 30; i += 1) {
+      const okRes = await request(app)
+        .post('/api/rum/v1/logs')
+        .set('Content-Type', 'application/json')
+        .send({ resourceLogs: [] });
+      expect(okRes.status).toBe(202);
+    }
+
+    const limitedRes = await request(app)
+      .post('/api/rum/v1/logs')
+      .set('Content-Type', 'application/json')
       .send({ resourceLogs: [] });
 
-    expect(response.status).toBe(204);
-    expect(mockGetAppConfig).not.toHaveBeenCalled();
-    expect(mockRumProxyLimiter).not.toHaveBeenCalled();
+    expect(limitedRes.status).toBe(429);
+    expect(mockProxyRumRequest).toHaveBeenCalledTimes(30);
   });
 
   it.each([
@@ -226,8 +255,7 @@ describe('RUM proxy routes', () => {
 
     expect(response.status).toBe(404);
     expect(mockGetAppConfig).not.toHaveBeenCalled();
-    expect(mockRequireRumProxyAuth).not.toHaveBeenCalled();
-    expect(mockRumProxyLimiter).not.toHaveBeenCalled();
+    expect(mockRequireJwtAuth).not.toHaveBeenCalled();
     expect(mockProxyRumRequest).not.toHaveBeenCalled();
   });
 });

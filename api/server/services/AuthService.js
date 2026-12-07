@@ -23,7 +23,6 @@ const {
   parseCloudFrontCookieScope,
   CLOUDFRONT_SCOPE_COOKIE,
   isEmailDomainAllowed,
-  shouldUseSecureCookie,
   setRefreshTokenCookie,
   setOpenIDMarkerCookies,
   setLocalSessionCookies,
@@ -57,6 +56,7 @@ const {
 const { registerSchema } = require('~/strategies/validators');
 const { getAppConfig } = require('~/server/services/Config');
 const { sendEmail } = require('~/server/utils');
+const { isSecureCookieEnabled } = require('~/server/utils/cookies');
 
 const domains = {
   client: process.env.DOMAIN_CLIENT,
@@ -934,17 +934,18 @@ const setOpenIDAuthTokens = (
       req.session.openidTokens = sessionOpenidTokens;
     } else {
       logger.warn('[setOpenIDAuthTokens] No session available, falling back to cookies');
+      const isSecure = isSecureCookieEnabled();
       res.cookie('openid_access_token', tokenset.access_token, {
         expires: expirationDate,
         httpOnly: true,
-        secure: shouldUseSecureCookie(),
+        secure: isSecure,
         sameSite: 'strict',
       });
       if (tokenset.id_token) {
         res.cookie('openid_id_token', tokenset.id_token, {
           expires: expirationDate,
           httpOnly: true,
-          secure: shouldUseSecureCookie(),
+          secure: isSecure,
           sameSite: 'strict',
         });
       }

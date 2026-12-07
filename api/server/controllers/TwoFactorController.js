@@ -185,22 +185,23 @@ const regenerateBackupCodes = async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    if (user.twoFactorEnabled) {
-      const { token, backupCode } = req.body;
-      const result = await verifyOTPOrBackupCode({ user, token, backupCode });
+    if (!user.twoFactorEnabled) {
+      return res.status(400).json({ message: '2FA is not enabled for this user' });
+    }
 
-      if (!result.verified) {
-        const msg =
-          result.message ?? 'TOTP token or backup code is required to regenerate backup codes';
-        return res.status(result.status ?? 400).json({ message: msg });
-      }
+    const { token, backupCode } = req.body;
+    const result = await verifyOTPOrBackupCode({ user, token, backupCode });
+
+    if (!result.verified) {
+      const msg =
+        result.message ?? 'TOTP token or backup code is required to regenerate backup codes';
+      return res.status(result.status ?? 400).json({ message: msg });
     }
 
     const { plainCodes, codeObjects } = await generateBackupCodes();
     await updateUser(userId, { backupCodes: codeObjects });
     return res.status(200).json({
       backupCodes: plainCodes,
-      backupCodesHash: codeObjects,
     });
   } catch (err) {
     logger.error('[regenerateBackupCodes]', err);

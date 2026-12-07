@@ -92,6 +92,8 @@ const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
+const requireJwtAuth = require('./middleware/requireJwtAuth');
+const { hardenSessionCookiesMiddleware } = require('./utils/cookies');
 const initializeMCPs = require('./services/initializeMCPs');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const configureSocialLogins = require('./socialLogins');
@@ -391,6 +393,7 @@ const startServer = async () => {
   app.use(createRequestSanitizer(mongoSanitize));
   app.use(cors());
   app.use(cookieParser());
+  app.use(hardenSessionCookiesMiddleware);
 
   if (!isEnabled(DISABLE_COMPRESSION)) {
     app.use(compression());
@@ -514,7 +517,7 @@ const startServer = async () => {
 
   app.use('/api/tags', routes.tags);
   app.use('/api/mcp', routes.mcp);
-  app.use('/api/rum', routes.rum);
+  app.use('/api/rum', requireJwtAuth, routes.rum);
 
   app.use('/metrics', metricsRouter);
 

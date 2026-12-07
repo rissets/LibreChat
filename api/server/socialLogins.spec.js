@@ -115,6 +115,8 @@ describe('configureSocialLogins OpenID session expiry', () => {
       expect.objectContaining({
         cookie: {
           maxAge: 3600000,
+          httpOnly: true,
+          sameSite: 'lax',
           secure: true,
         },
       }),
@@ -148,10 +150,33 @@ describe('configureSocialLogins OpenID session expiry', () => {
 
     expect(mockSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        cookie: expect.objectContaining({ maxAge: 900000 }),
+        cookie: expect.objectContaining({
+          maxAge: 900000,
+          httpOnly: true,
+          sameSite: 'lax',
+        }),
       }),
     );
     expect(mockPassportUse).not.toHaveBeenCalled();
+  });
+
+  it('enables secure flag on connect.sid when DOMAIN_SERVER uses https:// even outside NODE_ENV=production', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.DOMAIN_SERVER = 'https://devai.bpbatam.go.id';
+    mockShouldUseSecureCookie.mockReturnValueOnce(false);
+    const app = { use: jest.fn() };
+
+    await configureSocialLogins(app);
+
+    expect(mockSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cookie: expect.objectContaining({
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: true,
+        }),
+      }),
+    );
   });
 
   it('passes OpenID strategy wiring and both retry sources to the API package', async () => {

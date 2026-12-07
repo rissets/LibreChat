@@ -69,6 +69,7 @@ function createOpenAIImageTools(fields = {}) {
   }
   const { req } = fields;
   const imageOutputType = fields.imageOutputType || EImageOutputType.PNG;
+  const mimeTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
   const appFileStrategy = fields.fileStrategy;
 
   const getApiKey = () => {
@@ -201,7 +202,7 @@ Error Message: ${error.message}`);
 
       // For gpt-image-1, the response contains base64-encoded images
       // TODO: handle cost in `resp.usage`
-      const base64Image = resp.data[0].b64_json;
+      const { b64_json: base64Image, mime_type: mimeType } = resp.data?.[0] ?? {};
 
       if (!base64Image) {
         return returnValue(
@@ -213,7 +214,7 @@ Error Message: ${error.message}`);
         {
           type: ContentTypes.IMAGE_URL,
           image_url: {
-            url: `data:image/${output_format};base64,${base64Image}`,
+            url: `data:${mimeTypes.has(mimeType) ? mimeType : `image/${output_format}`};base64,${base64Image}`,
           },
         },
       ];
@@ -375,7 +376,7 @@ Error Message: ${error.message}`);
           );
         }
 
-        const base64Image = response.data.data[0].b64_json;
+        const { b64_json: base64Image, mime_type: mimeType } = response.data.data[0] ?? {};
         if (!base64Image) {
           return returnValue(
             'No image data returned from OpenAI API. There may be a problem with the API or your configuration.',
@@ -386,7 +387,7 @@ Error Message: ${error.message}`);
           {
             type: ContentTypes.IMAGE_URL,
             image_url: {
-              url: `data:image/${imageOutputType};base64,${base64Image}`,
+              url: `data:${mimeTypes.has(mimeType) ? mimeType : `image/${imageOutputType}`};base64,${base64Image}`,
             },
           },
         ];

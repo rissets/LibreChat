@@ -8,6 +8,8 @@ const {
   getRegisteredRedirectUri,
   getKeycloakBrokerEndpoint,
   validateUpstreamUrl,
+  getAllowedUpstreamHosts,
+  createSsoTokenLimiter,
 } = require('./ssoDevAdapter');
 
 const app = express();
@@ -25,7 +27,8 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
   beforeEach(() => {
     process.env = { ...originalEnv };
     process.env.ENABLE_DEV_SSO_ADAPTER = 'true';
-    delete process.env.BPBATAM_SSO_MODE;
+    process.env.BPBATAM_SSO_MODE = 'development';
+    process.env.BPBATAM_SSO_CLIENT_SECRET = 'dev-secret';
     delete process.env.BPBATAM_ENV;
     global.fetch = jest.fn();
   });
@@ -55,6 +58,8 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
       .send({
         grant_type: 'authorization_code',
         code: 'auth-code-123',
+        client_id: 'dev-client',
+        client_secret: 'dev-secret',
         redirect_uri: 'https://devai.bpbatam.go.id/realms/bpbatam/broker/b-pass/endpoint',
       });
 
@@ -64,7 +69,7 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
     const calledUrl = global.fetch.mock.calls[0][0];
     const calledBody = global.fetch.mock.calls[0][1].body;
     expect(calledUrl).toBe('https://sso-dev.bpbatam.go.id/application/o/token/');
-    expect(calledBody).toContain('redirect_uri=http%3A%2F%2Fdevai.bpbatam.go.id%2Fsso%2Fcallback');
+    expect(calledBody).toContain('redirect_uri=https%3A%2F%2Fdevai.bpbatam.go.id%2Fsso%2Fcallback');
   });
 
   test('relays upstream tokens for username-only or unverified email identities without blocking', async () => {
@@ -82,13 +87,19 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
     const result = await request(app)
       .post('/token')
       .type('form')
-      .send({ grant_type: 'authorization_code', code: 'code-unverified' });
+      .send({
+        grant_type: 'authorization_code',
+        code: 'code-unverified',
+        client_id: 'dev-client',
+        client_secret: 'dev-secret',
+      });
 
     expect(result.status).toBe(200);
     expect(result.body).toEqual(upstreamTokens);
   });
 
   test('forwards Basic auth authorization header when provided without logging credentials', async () => {
+    process.env.BPBATAM_SSO_CLIENT_SECRET = 'secret';
     global.fetch.mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -104,6 +115,39 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
 
     const calledHeaders = global.fetch.mock.calls[0][1].headers;
     expect(calledHeaders.Authorization).toBe('Basic Y2xpZW50OnNlY3JldA==');
+  });
+
+  test('fails closed in dev mode when BPBATAM_SSO_CLIENT_SECRET is missing (VA-43)', async () => {
+    delete process.env.BPBATAM_SSO_CLIENT_SECRET;
+
+    const result = await request(app)
+      .post('/token')
+      .type('form')
+      .send({
+        grant_type: 'authorization_code',
+        code: 'auth-code',
+        client_id: 'dev-client',
+        client_secret: 'dev-secret',
+      });
+
+    expect(result.status).toBe(500);
+    expect(result.body.error).toBe('SSO_TOKEN_CONFIG_ERROR');
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  test('fails closed with 401 in dev mode when caller omits client credentials (VA-43)', async () => {
+    const result = await request(app)
+      .post('/token')
+      .type('form')
+      .send({
+        grant_type: 'authorization_code',
+        code: 'auth-code',
+      });
+
+    expect(result.status).toBe(401);
+    expect(result.body.error).toBe('invalid_client');
+    expect(result.body.error_description).toContain('Client authentication required');
+    expect(global.fetch).not.toHaveBeenCalled();
   });
 
   test('returns 403 when dev adapter is disabled', async () => {
@@ -226,13 +270,14 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
   });
 
   test('rejects authorization_code grant type without code parameter', async () => {
-    process.env.ENABLE_DEV_SSO_ADAPTER = 'true';
-    delete process.env.BPBATAM_SSO_MODE;
-
     const result = await request(app)
       .post('/token')
       .type('form')
-      .send({ grant_type: 'authorization_code' });
+      .send({
+        grant_type: 'authorization_code',
+        client_id: 'dev-client',
+        client_secret: 'dev-secret',
+      });
 
     expect(result.status).toBe(400);
     expect(result.body.error).toBe('invalid_request');
@@ -241,13 +286,14 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
   });
 
   test('rejects refresh_token grant type without refresh_token parameter', async () => {
-    process.env.ENABLE_DEV_SSO_ADAPTER = 'true';
-    delete process.env.BPBATAM_SSO_MODE;
-
     const result = await request(app)
       .post('/token')
       .type('form')
-      .send({ grant_type: 'refresh_token' });
+      .send({
+        grant_type: 'refresh_token',
+        client_id: 'dev-client',
+        client_secret: 'dev-secret',
+      });
 
     expect(result.status).toBe(400);
     expect(result.body.error).toBe('invalid_request');
@@ -301,7 +347,7 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
 
     expect(result.status).toBe(400);
     expect(result.body.error).toBe('invalid_request');
-    expect(result.body.error_description).toContain('Broker redirect_uri must use HTTPS in production');
+    expect(result.body.error_description).toContain('Broker redirect_uri must use HTTPS');
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
@@ -422,12 +468,22 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
-  test('preserves dev defaults when ENABLE_DEV_SSO_ADAPTER=true even if NODE_ENV=production (Docker dev VM)', () => {
+  test('does not fail-open when ENABLE_DEV_SSO_ADAPTER=true under NODE_ENV=production (VA-03)', () => {
     process.env.NODE_ENV = 'production';
     process.env.ENABLE_DEV_SSO_ADAPTER = 'true';
     delete process.env.BPBATAM_SSO_MODE;
 
+    expect(isProductionSso()).toBe(true);
+  });
+
+  test('uses development mode only when explicitly configured with BPBATAM_SSO_MODE=development', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.BPBATAM_SSO_MODE = 'development';
+
     expect(isProductionSso()).toBe(false);
+    const devHosts = getAllowedUpstreamHosts();
+    expect(devHosts.has('sso-dev.bpbatam.go.id')).toBe(true);
+    expect(devHosts.has('sso.bpbatam.go.id')).toBe(false);
   });
 
   test('activates production SSO mode when BPBATAM_SSO_MODE=production or BPBATAM_ENV=production', () => {
@@ -445,11 +501,16 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
     expect(getRegisteredRedirectUri()).toBe('https://ai.bpbatam.go.id/sso/callback');
   });
 
-  test('defaults dev registered redirect URI in dev mode', () => {
-    process.env.ENABLE_DEV_SSO_ADAPTER = 'true';
-    delete process.env.BPBATAM_SSO_MODE;
+  test('defaults dev registered redirect URI to HTTPS in dev mode (VA-03)', () => {
+    process.env.BPBATAM_SSO_MODE = 'development';
     delete process.env.BPBATAM_SSO_REGISTERED_REDIRECT_URI;
-    expect(getRegisteredRedirectUri()).toBe('http://devai.bpbatam.go.id/sso/callback');
+    expect(getRegisteredRedirectUri()).toBe('https://devai.bpbatam.go.id/sso/callback');
+  });
+
+  test('rejects cleartext HTTP registered redirect URI even in development mode (VA-03)', () => {
+    process.env.BPBATAM_SSO_MODE = 'development';
+    process.env.BPBATAM_SSO_REGISTERED_REDIRECT_URI = 'http://devai.bpbatam.go.id/sso/callback';
+    expect(() => getRegisteredRedirectUri()).toThrow('must use HTTPS');
   });
 
   test('defaults Keycloak broker endpoint to production URL when in production', () => {
@@ -463,7 +524,24 @@ describe('B-Pass token relay in ssoDevAdapter', () => {
   test('enforces HTTPS protocol for registered redirect URI in production', () => {
     process.env.BPBATAM_SSO_MODE = 'production';
     process.env.BPBATAM_SSO_REGISTERED_REDIRECT_URI = 'http://insecure.bpbatam.go.id/sso/callback';
-    expect(() => getRegisteredRedirectUri()).toThrow('must use HTTPS in production');
+    expect(() => getRegisteredRedirectUri()).toThrow('must use HTTPS');
+  });
+
+  test('rate limits POST /token with 429 when burst exceeds configured limit (VA-43)', async () => {
+    const limitedApp = express();
+    limitedApp.use(express.urlencoded({ extended: false }));
+    limitedApp.post('/token', createSsoTokenLimiter({ limit: 2, windowMs: 60_000 }), (_req, res) =>
+      res.status(200).json({ ok: true }),
+    );
+
+    const first = await request(limitedApp).post('/token').type('form').send({});
+    const second = await request(limitedApp).post('/token').type('form').send({});
+    const third = await request(limitedApp).post('/token').type('form').send({});
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(third.status).toBe(429);
+    expect(third.body.error).toBe('rate_limited');
   });
 
   test('enforces HTTPS protocol for Keycloak broker endpoint', () => {
@@ -511,7 +589,7 @@ describe('SSO /authorize and /sso/callback adaptation', () => {
   beforeEach(() => {
     process.env = { ...originalEnv };
     process.env.ENABLE_DEV_SSO_ADAPTER = 'true';
-    delete process.env.BPBATAM_SSO_MODE;
+    process.env.BPBATAM_SSO_MODE = 'development';
     delete process.env.BPBATAM_ENV;
   });
 
@@ -531,7 +609,7 @@ describe('SSO /authorize and /sso/callback adaptation', () => {
     expect(location.searchParams.get('code_challenge')).toBe('challenge-456');
     expect(location.searchParams.get('code_challenge_method')).toBe('S256');
     expect(location.searchParams.get('redirect_uri')).toBe(
-      'http://devai.bpbatam.go.id/sso/callback',
+      'https://devai.bpbatam.go.id/sso/callback',
     );
   });
 

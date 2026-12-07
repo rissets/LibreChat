@@ -429,6 +429,57 @@ export function mirrorDocumentStyles(source: Document, target: Document): () => 
   };
 }
 
+const parseHttpOrigin = (raw: string | null | undefined, base?: string): string | null => {
+  if (typeof raw !== 'string' || raw === '' || raw === 'null') {
+    return null;
+  }
+  try {
+    const url = base ? new URL(raw, base) : new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      return null;
+    }
+    return url.origin !== 'null' ? url.origin : null;
+  } catch {
+    return null;
+  }
+};
+
+const isAllowedFrameOrigin = (
+  event: MessageEvent,
+  source: Window,
+  detached: Window,
+  explicitOrigins: Set<string> | null,
+): boolean => {
+  const origin = parseHttpOrigin(event.origin);
+  if (origin == null) {
+    return false;
+  }
+  if (explicitOrigins != null) {
+    return explicitOrigins.has(origin);
+  }
+  const hostOrigin = parseHttpOrigin(source.location?.origin);
+  if (hostOrigin != null && origin === hostOrigin) {
+    return true;
+  }
+  const frames = detached.document?.querySelectorAll?.(
+    'iframe[src]:not([data-artifact-path-preview])',
+  );
+  if (frames == null) {
+    return false;
+  }
+  for (const frame of Array.from(frames)) {
+    const iframe = frame as HTMLIFrameElement;
+    if (iframe.contentWindow !== event.source) {
+      continue;
+    }
+    const frameOrigin = parseHttpOrigin(iframe.getAttribute('src'), source.location?.href);
+    if (frameOrigin != null && frameOrigin === origin) {
+      return true;
+    }
+  }
+  return false;
+};
+
 /**
  * Sandpack listens for preview frames on the window its module was loaded in —
  * the host window — while an iframe inside the popup posts to `window.parent`,
@@ -436,9 +487,25 @@ export function mirrorDocumentStyles(source: Document, target: Document): () => 
  * `source` so Sandpack's "is this my iframe?" check still matches; without this
  * the preview would sit at its loading state forever once undocked.
  */
-export function relayFrameMessages(source: Window, detached: Window): () => void {
+export function relayFrameMessages(
+  source: Window,
+  detached: Window,
+  allowedOrigins?: Iterable<string>,
+): () => void {
+  const explicitOrigins =
+    allowedOrigins != null
+      ? new Set(
+          Array.from(allowedOrigins)
+            .map((value) => parseHttpOrigin(value))
+            .filter((value): value is string => value != null),
+        )
+      : null;
+
   const relay = (event: MessageEvent) => {
     if (event.source == null || event.source === detached || event.source === source) {
+      return;
+    }
+    if (!isAllowedFrameOrigin(event, source, detached, explicitOrigins)) {
       return;
     }
     source.dispatchEvent(

@@ -5,13 +5,13 @@ const {
   math,
   removePorts,
   getBanIp,
+  isBanAllowlisted,
   clearSessionHintCookie,
 } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
 
-const { BAN_VIOLATIONS, BAN_INTERVAL } = process.env ?? {};
-const interval = math(BAN_INTERVAL, 20);
+const DEFAULT_BAN_INTERVAL = 20;
 
 /**
  * Bans a user based on violation criteria.
@@ -35,10 +35,20 @@ const interval = math(BAN_INTERVAL, 20);
  *
  */
 const banViolation = async (req, res, errorMessage) => {
+  const { BAN_VIOLATIONS, BAN_INTERVAL } = process.env ?? {};
   if (!isEnabled(BAN_VIOLATIONS)) {
     return;
   }
   if (!errorMessage) {
+    return;
+  }
+
+  const parsedInterval = math(BAN_INTERVAL, DEFAULT_BAN_INTERVAL);
+  const interval =
+    Number.isFinite(parsedInterval) && parsedInterval > 0 ? parsedInterval : DEFAULT_BAN_INTERVAL;
+
+  req.ip = removePorts(req);
+  if (isBanAllowlisted(req)) {
     return;
   }
 
@@ -81,7 +91,7 @@ const banViolation = async (req, res, errorMessage) => {
 
   const expiresAt = Date.now() + duration;
   await banLogs.set(user_id, { type, violation_count, duration, expiresAt });
-  if (banIp) {
+  if (banIp && type !== ViolationTypes.NON_BROWSER) {
     await banLogs.set(banIp, { type, user_id, violation_count, duration, expiresAt });
   }
 

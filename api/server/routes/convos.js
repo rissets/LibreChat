@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const multer = require('multer');
 const express = require('express');
 const {
@@ -51,7 +52,7 @@ const {
   isStopConfirmed,
   withToolCallPreviews,
 } = require('@librechat/api');
-const { logger } = require('@librechat/data-schemas');
+const { logger, tenantStorage } = require('@librechat/data-schemas');
 const { CacheKeys, EModelEndpoint } = require('librechat-data-provider');
 const {
   createImportLimiters,
@@ -873,11 +874,35 @@ router.post(
  * @param {express.Response<TForkConvoResponse>} res - Express response object.
  * @returns {Promise<void>} - The response after forking the conversation.
  */
+function getCorrelationRequestId(req) {
+  return (
+    req.requestId ||
+    tenantStorage?.getStore?.()?.requestId ||
+    req.id ||
+    randomUUID()
+  );
+}
+
 router.post('/fork', forkIpLimiter, forkUserLimiter, configMiddleware, async (req, res) => {
+  const requestId = getCorrelationRequestId(req);
   try {
     /** @type {TForkConvoRequest} */
     const { conversationId, messageId, option, splitAtTarget, latestMessageId, excludeFiles } =
-      req.body;
+      req.body ?? {};
+    if (typeof conversationId !== 'string' || conversationId.trim() === '') {
+      return res.status(400).json({
+        error: 'conversationId is required',
+        code: 'INVALID_REQUEST',
+        request_id: requestId,
+      });
+    }
+    if (splitAtTarget && !latestMessageId) {
+      return res.status(400).json({
+        error: 'latestMessageId is required when splitAtTarget is true',
+        code: 'INVALID_REQUEST',
+        request_id: requestId,
+      });
+    }
     const result = await forkConversation({
       requestUserId: req.user.id,
       originalConvoId: conversationId,
@@ -902,8 +927,27 @@ router.post('/fork', forkIpLimiter, forkUserLimiter, configMiddleware, async (re
     if (isConversationImportError(error)) {
       return res.status(error.statusCode).json(error.body);
     }
-    logger.error('Error forking conversation:', error);
-    res.status(500).send('Error forking conversation');
+    if (error?.statusCode === 404 || error?.code === 'CONVERSATION_NOT_FOUND') {
+      return res.status(404).json({
+        error: 'Conversation not found',
+        code: 'CONVERSATION_NOT_FOUND',
+        request_id: requestId,
+      });
+    }
+    if (error?.statusCode === 400 || error?.code === 'INVALID_REQUEST') {
+      return res.status(400).json({
+        error: error.message || 'Invalid fork request',
+        code: 'INVALID_REQUEST',
+        request_id: requestId,
+      });
+    }
+    logger.error('[convos] Error forking conversation:', { requestId, err: error });
+    res.set('Cache-Control', 'no-store');
+    res.status(500).json({
+      error: 'Error forking conversation',
+      code: 'FORK_FAILED',
+      request_id: requestId,
+    });
   }
 });
 
@@ -914,7 +958,15 @@ router.post(
   configMiddleware,
   filterConversationTitle,
   async (req, res) => {
-    const { conversationId, title } = req.body;
+    const requestId = getCorrelationRequestId(req);
+    const { conversationId, title } = req.body ?? {};
+    if (typeof conversationId !== 'string' || conversationId.trim() === '') {
+      return res.status(400).json({
+        error: 'conversationId is required',
+        code: 'INVALID_REQUEST',
+        request_id: requestId,
+      });
+    }
 
     try {
       const result = await duplicateConversation({
@@ -935,8 +987,20 @@ router.post(
       if (isConversationImportError(error)) {
         return res.status(error.statusCode).json(error.body);
       }
-      logger.error('Error duplicating conversation:', error);
-      res.status(500).send('Error duplicating conversation');
+      if (error?.statusCode === 404 || error?.code === 'CONVERSATION_NOT_FOUND') {
+        return res.status(404).json({
+          error: 'Conversation not found',
+          code: 'CONVERSATION_NOT_FOUND',
+          request_id: requestId,
+        });
+      }
+      logger.error('[convos] Error duplicating conversation:', { requestId, err: error });
+      res.set('Cache-Control', 'no-store');
+      res.status(500).json({
+        error: 'Error duplicating conversation',
+        code: 'DUPLICATE_FAILED',
+        request_id: requestId,
+      });
     }
   },
 );

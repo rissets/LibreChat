@@ -79,6 +79,14 @@ module.exports = {
   agents: () => ({ sleep: jest.fn() }),
 
   api: (overrides = {}) => ({
+    reportLocatorTraversalFailure: jest.fn(),
+    createPendingConversationRead: jest.fn(() => (_req, _res, next) => next()),
+    createNativeMeetingGateway: jest.fn(() => ({
+      conversations: (_req, _res, next) => next(),
+      sendList: async (_req, res, load) => res.status(200).send(await load()),
+      deleteConversationMeetings: jest.fn().mockResolvedValue(undefined),
+    })),
+    gatewayConfig: jest.fn(() => null),
     withToolCallPreviews: (_req, result) => result,
     createGeneratedTitleHandler: jest.fn(() => jest.fn()),
     createRenameConversationHandler: jest.fn((deps) => {

@@ -434,6 +434,57 @@ describe('Convos Routes', () => {
       const { logger } = require('@librechat/data-schemas');
       expect(logger.error).not.toHaveBeenCalled();
     });
+
+    it('returns 400 with request_id when conversationId is missing (VA-17)', async () => {
+      const response = await request(app).post('/api/convos/fork').send({});
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual(
+        expect.objectContaining({
+          code: 'INVALID_REQUEST',
+          request_id: expect.any(String),
+        }),
+      );
+      expect(forkConversation).not.toHaveBeenCalled();
+    });
+
+    it('returns 404 with request_id when conversation is not found or not owned (VA-17)', async () => {
+      const error = Object.assign(new Error('Conversation not found'), {
+        statusCode: 404,
+        code: 'CONVERSATION_NOT_FOUND',
+      });
+      forkConversation.mockRejectedValue(error);
+
+      const response = await request(app).post('/api/convos/fork').send({
+        conversationId: 'other-users-convo',
+        option: 'all',
+      });
+
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({
+        error: 'Conversation not found',
+        code: 'CONVERSATION_NOT_FOUND',
+        request_id: expect.any(String),
+      });
+    });
+
+    it('returns 500 with request_id and no stack trace on unexpected fork error (VA-17)', async () => {
+      forkConversation.mockRejectedValue(new Error('INTERNAL_STACK_SECRET'));
+
+      const response = await request(app).post('/api/convos/fork').send({
+        conversationId: 'source-convo',
+        messageId: 'source-message',
+      });
+
+      expect(response.status).toBe(500);
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.body).toEqual({
+        error: 'Error forking conversation',
+        code: 'FORK_FAILED',
+        request_id: expect.any(String),
+      });
+      expect(JSON.stringify(response.body)).not.toContain('INTERNAL_STACK_SECRET');
+    });
   });
 
   describe('POST /duplicate', () => {

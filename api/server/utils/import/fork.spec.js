@@ -118,6 +118,22 @@ describe('forkConversation', () => {
     bulkSaveMessages.mockResolvedValue(null);
   });
 
+  test('throws 404 CONVERSATION_NOT_FOUND when original conversation is missing or not owned (VA-17)', async () => {
+    getConvo.mockResolvedValueOnce(null);
+
+    await expect(
+      forkConversation({
+        originalConvoId: 'other-user-convo',
+        targetMessageId: '3',
+        requestUserId: 'user1',
+      }),
+    ).rejects.toMatchObject({
+      message: 'Conversation not found',
+      statusCode: 404,
+      code: 'CONVERSATION_NOT_FOUND',
+    });
+  });
+
   test('applies ephemeral retention to forked conversation and messages', async () => {
     await forkConversation({
       originalConvoId: 'abc123',

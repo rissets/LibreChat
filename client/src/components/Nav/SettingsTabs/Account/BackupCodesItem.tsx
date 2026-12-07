@@ -52,7 +52,10 @@ const BackupCodesItem: React.FC = () => {
 
     regenerateBackupCodes(payload, {
       onSuccess: (data: TRegenerateBackupCodesResponse) => {
-        const newBackupCodes: TBackupCode[] = data.backupCodesHash;
+        const plainCodes = Array.isArray(data.backupCodes) ? data.backupCodes : [];
+        const newBackupCodes: TBackupCode[] = Array.isArray(data.backupCodesHash)
+          ? data.backupCodesHash
+          : plainCodes.map((code) => ({ code, used: false }) as unknown as TBackupCode);
 
         setUser((prev) => ({ ...prev, backupCodes: newBackupCodes }) as TUser);
         setOtpToken('');
@@ -61,8 +64,8 @@ const BackupCodesItem: React.FC = () => {
           status: 'success',
         });
 
-        if (!auto && newBackupCodes.length) {
-          const codesString = data.backupCodes.join('\n');
+        if (!auto && plainCodes.length) {
+          const codesString = plainCodes.join('\n');
           const blob = new Blob([codesString], { type: 'text/plain;charset=utf-8' });
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');

@@ -8,7 +8,6 @@ const {
   gatewayConfig,
   createOnboardingGateway,
   redirectToAuthFailure,
-  shouldUseSecureCookie,
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { setAuthTokens } = require('~/server/services/AuthService');
@@ -16,6 +15,7 @@ const { sendOpenIDAuthResponse } = require('~/server/services/OpenIDRefreshRecov
 const getLogStores = require('~/cache/getLogStores');
 const { checkBan } = require('~/server/middleware');
 const { generateToken, updateUser } = require('~/models');
+const { isSecureCookieEnabled } = require('~/server/utils/cookies');
 const domains = {
   client: process.env.DOMAIN_CLIENT,
   server: process.env.DOMAIN_SERVER,
@@ -121,7 +121,7 @@ function createOAuthHandler(redirectUri = domains.client) {
           res,
         });
         if (req.user.tokenset?.id_token) {
-          const isSecure = shouldUseSecureCookie();
+          const isSecure = isSecureCookieEnabled();
           res.cookie('openid_id_token', req.user.tokenset.id_token, {
             httpOnly: true,
             sameSite: 'lax',
@@ -138,7 +138,7 @@ function createOAuthHandler(redirectUri = domains.client) {
           req.session.openidLogoutIdToken = req.user.tokenset?.id_token;
         }
         if (req.user.provider === 'openid' && req.user.tokenset?.id_token) {
-          const isSecure = shouldUseSecureCookie();
+          const isSecure = isSecureCookieEnabled();
           res.cookie('openid_id_token', req.user.tokenset.id_token, {
             httpOnly: true,
             sameSite: 'lax',

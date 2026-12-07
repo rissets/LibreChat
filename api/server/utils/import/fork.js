@@ -90,6 +90,13 @@ async function forkConversation({
 }) {
   try {
     const originalConvo = await getConvo(requestUserId, originalConvoId);
+    if (!originalConvo) {
+      const notFoundError = new Error('Conversation not found');
+      notFoundError.statusCode = 404;
+      notFoundError.code = 'CONVERSATION_NOT_FOUND';
+      throw notFoundError;
+    }
+
     let originalMessages = await getMessages(
       {
         user: requestUserId,
@@ -100,7 +107,12 @@ async function forkConversation({
 
     let targetMessageId = targetId;
     if (splitAtTarget && !latestMessageId) {
-      throw new Error('Latest `messageId` is required for forking from target message.');
+      const invalidError = new Error(
+        'Latest `messageId` is required for forking from target message.',
+      );
+      invalidError.statusCode = 400;
+      invalidError.code = 'INVALID_REQUEST';
+      throw invalidError;
     } else if (splitAtTarget) {
       originalMessages = splitAtTargetLevel(originalMessages, targetId);
       targetMessageId = latestMessageId;
@@ -531,7 +543,10 @@ async function duplicateConversation({
 }) {
   const originalConvo = await getConvo(userId, conversationId);
   if (!originalConvo) {
-    throw new Error('Conversation not found');
+    const notFoundError = new Error('Conversation not found');
+    notFoundError.statusCode = 404;
+    notFoundError.code = 'CONVERSATION_NOT_FOUND';
+    throw notFoundError;
   }
 
   const originalMessages = await getMessages(
@@ -542,10 +557,13 @@ async function duplicateConversation({
     '+privateTextTokens',
   );
 
-  const messagesToClone = getMessagesUpToTargetLevel(
-    originalMessages,
-    originalMessages[originalMessages.length - 1].messageId,
-  );
+  const messagesToClone =
+    originalMessages?.length > 0
+      ? getMessagesUpToTargetLevel(
+          originalMessages,
+          originalMessages[originalMessages.length - 1].messageId,
+        )
+      : [];
 
   const importBatchBuilder =
     legacyPii == null

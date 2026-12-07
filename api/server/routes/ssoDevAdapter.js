@@ -1,12 +1,16 @@
 const express = require('express');
 const crypto = require('crypto');
+const rateLimit = require('express-rate-limit');
 const { logger } = require('@librechat/data-schemas');
 
 const router = express.Router();
 
+const DEFAULT_SSO_TOKEN_RATE_WINDOW_MS = 60_000;
+const DEFAULT_SSO_TOKEN_RATE_MAX = 30;
+
 const DEFAULT_DEV_UPSTREAM_AUTH = 'https://sso-dev.bpbatam.go.id/application/o/authorize/';
 const DEFAULT_DEV_UPSTREAM_TOKEN = 'https://sso-dev.bpbatam.go.id/application/o/token/';
-const DEFAULT_DEV_REGISTERED_REDIRECT = 'http://devai.bpbatam.go.id/sso/callback';
+const DEFAULT_DEV_REGISTERED_REDIRECT = 'https://devai.bpbatam.go.id/sso/callback';
 const DEFAULT_DEV_KEYCLOAK_BROKER_ENDPOINT =
   'https://devai.bpbatam.go.id/realms/bpbatam/broker/b-pass/endpoint';
 
@@ -23,18 +27,17 @@ const DEFAULT_KEYCLOAK_BROKER_ENDPOINT = DEFAULT_DEV_KEYCLOAK_BROKER_ENDPOINT;
 
 /**
  * Determine whether production SSO mode is active.
- * Note: Docker containers on dev VMs may set NODE_ENV=production.
- * To prevent breaking dev setups, ENABLE_DEV_SSO_ADAPTER='true' preserves dev defaults
- * unless production mode is explicitly designated (BPBATAM_SSO_MODE=production).
+ * Fails closed: production mode is active whenever BPBATAM_SSO_MODE/BPBATAM_ENV is 'production',
+ * or when NODE_ENV=production / ENABLE_SSO_ADAPTER=true without explicit BPBATAM_SSO_MODE=development.
+ * ENABLE_DEV_SSO_ADAPTER=true cannot downgrade a production environment.
  */
 function isProductionSso() {
-  if (process.env.BPBATAM_SSO_MODE === 'production' || process.env.BPBATAM_ENV === 'production') {
+  const mode = process.env.BPBATAM_SSO_MODE?.trim().toLowerCase();
+  const bpEnv = process.env.BPBATAM_ENV?.trim().toLowerCase();
+  if (mode === 'production' || bpEnv === 'production') {
     return true;
   }
-  if (
-    process.env.BPBATAM_SSO_MODE === 'development' ||
-    process.env.ENABLE_DEV_SSO_ADAPTER === 'true'
-  ) {
+  if (mode === 'development') {
     return false;
   }
   return process.env.NODE_ENV === 'production' || process.env.ENABLE_SSO_ADAPTER === 'true';
@@ -62,12 +65,7 @@ function getAllowedUpstreamHosts() {
       if (trimmed) hosts.add(trimmed);
     }
   }
-  if (isProductionSso()) {
-    hosts.add('sso.bpbatam.go.id');
-  } else {
-    hosts.add('sso-dev.bpbatam.go.id');
-    hosts.add('sso.bpbatam.go.id');
-  }
+  hosts.add(isProductionSso() ? 'sso.bpbatam.go.id' : 'sso-dev.bpbatam.go.id');
   return hosts;
 }
 
@@ -92,14 +90,14 @@ function validateUpstreamUrl(urlStr, defaultUrl) {
 
 function getRegisteredRedirectUri() {
   const configured = process.env.BPBATAM_SSO_REGISTERED_REDIRECT_URI;
-  if (configured) {
-    const parsed = new URL(configured);
-    if (isProductionSso() && parsed.protocol !== 'https:') {
-      throw new Error('BPBATAM_SSO_REGISTERED_REDIRECT_URI must use HTTPS in production');
-    }
-    return configured;
+  const target =
+    configured ||
+    (isProductionSso() ? DEFAULT_PROD_REGISTERED_REDIRECT : DEFAULT_DEV_REGISTERED_REDIRECT);
+  const parsed = new URL(target);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('BPBATAM_SSO_REGISTERED_REDIRECT_URI must use HTTPS');
   }
-  return isProductionSso() ? DEFAULT_PROD_REGISTERED_REDIRECT : DEFAULT_DEV_REGISTERED_REDIRECT;
+  return target;
 }
 
 function getKeycloakBrokerEndpoint() {
@@ -205,7 +203,30 @@ router.get('/authorize', (req, res) => {
  *    To prevent exposure as an open relay, this endpoint MUST be blocked from external/public access
  *    on the reverse proxy (F5 BIG-IP / Nginx). Only internal traffic from Keycloak should be routed here.
  */
-router.post('/token', async (req, res) => {
+function createSsoTokenLimiter(overrides = {}) {
+  const parsedWindow = Number(process.env.BPBATAM_SSO_TOKEN_RATE_WINDOW_MS);
+  const parsedMax = Number(process.env.BPBATAM_SSO_TOKEN_RATE_MAX);
+  return rateLimit({
+    windowMs:
+      Number.isFinite(parsedWindow) && parsedWindow > 0
+        ? parsedWindow
+        : DEFAULT_SSO_TOKEN_RATE_WINDOW_MS,
+    limit: Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : DEFAULT_SSO_TOKEN_RATE_MAX,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: () => 'sso-adapter-token',
+    handler: (_req, res) =>
+      res.status(429).json({
+        error: 'rate_limited',
+        error_description: 'Too many SSO token exchange requests',
+      }),
+    ...overrides,
+  });
+}
+
+const ssoTokenLimiter = createSsoTokenLimiter();
+
+router.post('/token', ssoTokenLimiter, async (req, res) => {
   if (!isDevAdapterEnabled()) {
     return res.status(403).json({ error: 'DEV_SSO_ADAPTER_DISABLED' });
   }
@@ -231,21 +252,14 @@ router.post('/token', async (req, res) => {
     const { clientId, clientSecret, authHeader } = extractClientCredentials(req, params);
 
     // Fail-closed caller authentication & relay protection:
-    // In production, server MUST have BPBATAM_SSO_CLIENT_SECRET configured.
-    // If client secret is missing in server environment, fail closed immediately
-    // so the adapter cannot be abused as an unauthenticated or public relay.
+    // Whenever the adapter is enabled, server MUST have BPBATAM_SSO_CLIENT_SECRET configured
+    // and caller MUST present matching client credentials.
     const expectedClientSecret = process.env.BPBATAM_SSO_CLIENT_SECRET;
-    if (isProductionSso() && !expectedClientSecret) {
-      throw new Error('BPBATAM_SSO_CLIENT_SECRET is required in production');
+    if (!expectedClientSecret) {
+      throw new Error('BPBATAM_SSO_CLIENT_SECRET is required when SSO adapter is enabled');
     }
 
-    const mustAuthenticate =
-      isProductionSso() ||
-      process.env.BPBATAM_SSO_REQUIRE_CLIENT_AUTH === 'true' ||
-      Boolean(process.env.BPBATAM_SSO_CLIENT_ID) ||
-      Boolean(expectedClientSecret);
-
-    if (mustAuthenticate && (!clientId || !clientSecret)) {
+    if (!clientId || !clientSecret) {
       return res.status(401).json({
         error: 'invalid_client',
         error_description: 'Client authentication required on SSO token adapter',
@@ -291,10 +305,10 @@ router.post('/token', async (req, res) => {
       if (incomingRedirectUri) {
         try {
           const parsedIncoming = new URL(incomingRedirectUri);
-          if (isProductionSso() && parsedIncoming.protocol !== 'https:') {
+          if (parsedIncoming.protocol !== 'https:') {
             return res.status(400).json({
               error: 'invalid_request',
-              error_description: 'Broker redirect_uri must use HTTPS in production',
+              error_description: 'Broker redirect_uri must use HTTPS',
             });
           }
           const brokerEndpoint = getKeycloakBrokerEndpoint();
@@ -376,6 +390,7 @@ router.post('/token', async (req, res) => {
     const isConfigError =
       error.message &&
       (error.message.includes('required in production') ||
+        error.message.includes('required when SSO adapter is enabled') ||
         error.message.includes('must use HTTPS') ||
         error.message.includes('Insecure protocol') ||
         error.message.includes('Untrusted upstream'));
@@ -425,6 +440,7 @@ module.exports = {
   validateUpstreamUrl,
   extractClientCredentials,
   getAllowedUpstreamHosts,
+  createSsoTokenLimiter,
   DEFAULT_REGISTERED_REDIRECT,
   DEFAULT_KEYCLOAK_BROKER_ENDPOINT,
   DEFAULT_UPSTREAM_AUTH,

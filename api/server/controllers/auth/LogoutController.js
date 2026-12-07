@@ -28,9 +28,14 @@ function parseMaxLogoutUrlLength(defaultValue = 2000) {
   return parsed;
 }
 
+const UPSTREAM_END_SESSION_UNAVAILABLE_WARNING = 'UPSTREAM_END_SESSION_UNAVAILABLE';
+const UPSTREAM_END_SESSION_WARNING_MESSAGE =
+  'Local session ended, but upstream identity provider does not expose an end_session_endpoint. Close all browser windows on shared devices.';
+
 const logoutController = async (req, res) => {
   const parsedCookies = req.headers.cookie ? cookies.parse(req.headers.cookie) : {};
   const isOpenIdUser = req.user?.openidId != null && req.user?.provider === 'openid';
+  const isBpassSession = Boolean(req.session?.bpassLogin);
 
   let refreshToken;
   let idToken;
@@ -74,6 +79,7 @@ const logoutController = async (req, res) => {
       if (req.session) {
         delete req.session.openidTokens;
         delete req.session.openidLogoutIdToken;
+        delete req.session.bpassLogin;
       }
     }
     if (logoutTokens.length === 0) {
@@ -175,12 +181,37 @@ const logoutController = async (req, res) => {
           }
 
           response.redirect = endSessionUrl.toString();
+          const upstreamSupportEnv = process.env.BPBATAM_UPSTREAM_END_SESSION_SUPPORTED;
+          const upstreamLacksEndSession =
+            upstreamSupportEnv === 'false' ||
+            (isBpassSession && !isEnabled(upstreamSupportEnv));
+          if (upstreamLacksEndSession) {
+            logger.warn(
+              '[logoutController] Upstream federated IdP (B-Pass) lacks end_session_endpoint; upstream session may remain active.',
+            );
+            response.upstreamLogoutPropagated = false;
+            response.upstreamLogoutWarning = UPSTREAM_END_SESSION_UNAVAILABLE_WARNING;
+            response.warning = UPSTREAM_END_SESSION_WARNING_MESSAGE;
+          } else {
+            response.upstreamLogoutPropagated = true;
+          }
         } else {
           logger.warn(
             '[logoutController] end_session_endpoint not found in OpenID issuer metadata. Please verify that the issuer is correct.',
           );
+          response.upstreamLogoutPropagated = false;
+          response.upstreamLogoutWarning = UPSTREAM_END_SESSION_UNAVAILABLE_WARNING;
+          response.warning = UPSTREAM_END_SESSION_WARNING_MESSAGE;
         }
+      } else {
+        response.upstreamLogoutPropagated = false;
+        response.upstreamLogoutWarning = UPSTREAM_END_SESSION_UNAVAILABLE_WARNING;
+        response.warning = UPSTREAM_END_SESSION_WARNING_MESSAGE;
       }
+    } else if (isOpenIdUser) {
+      response.upstreamLogoutPropagated = false;
+      response.upstreamLogoutWarning = UPSTREAM_END_SESSION_UNAVAILABLE_WARNING;
+      response.warning = UPSTREAM_END_SESSION_WARNING_MESSAGE;
     }
     return res.status(status).send(response);
   } catch (err) {

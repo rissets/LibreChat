@@ -18,12 +18,15 @@ const { logViolation } = require('../../cache');
  * app.use(uaParser);
  */
 async function uaParser(req, res, next) {
-  const { NON_BROWSER_VIOLATION_SCORE: score = 20 } = process.env;
+  const { NON_BROWSER_VIOLATION_SCORE: score = 0 } = process.env;
   const ua = uap(req.headers['user-agent']);
 
   if (!ua.browser.name) {
     const type = ViolationTypes.NON_BROWSER;
-    await logViolation(req, res, type, { type }, score);
+    const numericScore = Number(score);
+    if (Number.isFinite(numericScore) && numericScore > 0) {
+      await logViolation(req, res, type, { type }, numericScore);
+    }
     return handleError(res, { message: 'Illegal request' });
   }
   next();

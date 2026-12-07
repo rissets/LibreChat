@@ -4,7 +4,6 @@ const { CacheKeys } = require('librechat-data-provider');
 const {
   math,
   isEnabled,
-  shouldUseSecureCookie,
   registerOpenIdWithRetry,
 } = require('@librechat/api');
 const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
@@ -24,6 +23,7 @@ const {
   setupSaml,
 } = require('~/strategies');
 const { getLogStores } = require('~/cache');
+const { isSecureCookieEnabled } = require('~/server/utils/cookies');
 
 const DEFAULT_OPENID_REUSE_MAX_SESSION_AGE_MS = 15 * 60 * 1000;
 const getSessionExpiry = () => math(process.env.SESSION_EXPIRY, DEFAULT_SESSION_EXPIRY);
@@ -57,7 +57,9 @@ async function configureOpenId(app, appConfig) {
     store: getLogStores(CacheKeys.OPENID_SESSION),
     cookie: {
       maxAge: sessionExpiry,
-      secure: shouldUseSecureCookie(),
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isSecureCookieEnabled(),
     },
   };
   app.use(session(sessionOptions));
@@ -84,7 +86,7 @@ const configureSocialLogins = async (app, appConfig) => {
   logger.info('Configuring social logins...');
   const stateOptions = {
     secret: process.env.JWT_SECRET,
-    secureCookie: shouldUseSecureCookie(),
+    secureCookie: isSecureCookieEnabled(),
     maxAgeMs: appConfig?.registration?.oauthStateTtlMs,
   };
 
@@ -132,7 +134,9 @@ const configureSocialLogins = async (app, appConfig) => {
       store: getLogStores(CacheKeys.SAML_SESSION),
       cookie: {
         maxAge: sessionExpiry,
-        secure: shouldUseSecureCookie(),
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isSecureCookieEnabled(),
       },
     };
     app.use(session(sessionOptions));

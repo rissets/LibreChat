@@ -356,9 +356,11 @@ describe('mirrorDocumentTheme', () => {
 });
 
 describe('relayFrameMessages', () => {
-  it('re-dispatches frame messages on the host window with their source intact', () => {
+  it('re-dispatches frame messages only from explicitly allowed origins with source intact', () => {
     const detached = { addEventListener: jest.fn(), removeEventListener: jest.fn() };
-    const stop = relayFrameMessages(window, detached as unknown as Window);
+    const stop = relayFrameMessages(window, detached as unknown as Window, [
+      'https://bundler.example',
+    ]);
     const relay = detached.addEventListener.mock.calls[0][1] as (event: MessageEvent) => void;
 
     const received: MessageEvent[] = [];
@@ -379,13 +381,98 @@ describe('relayFrameMessages', () => {
     expect(received[0].source).toBe(frameWindow);
     expect(received[0].origin).toBe('https://bundler.example');
 
-    /* The popup's own messages must not bounce back into the host. */
-    relay(new MessageEvent('message', { data: 'noise', source: detached as unknown as Window }));
+    /* Untrusted origins, opaque sandbox origins, and popup self-messages must be dropped. */
+    relay(
+      new MessageEvent('message', {
+        data: { codesandbox: true, type: 'spoofed' },
+        source: frameWindow,
+        origin: 'https://evil.example',
+      }),
+    );
+    relay(
+      new MessageEvent('message', {
+        data: { type: 'opaque' },
+        source: frameWindow,
+        origin: 'null',
+      }),
+    );
+    relay(
+      new MessageEvent('message', {
+        data: 'noise',
+        source: detached as unknown as Window,
+        origin: 'https://bundler.example',
+      }),
+    );
     expect(received).toHaveLength(1);
 
     window.removeEventListener('message', listener);
     stop();
     expect(detached.removeEventListener).toHaveBeenCalled();
+  });
+
+  it('rejects foreign origins by default unless mounted as a non-static Sandpack iframe', () => {
+    const targetDoc = detachedDocument();
+    const sandpackFrame = targetDoc.createElement('iframe');
+    sandpackFrame.setAttribute('src', 'https://media-ai.bpbatam.go.id/preview');
+    const sandpackWindow = {} as Window;
+    Object.defineProperty(sandpackFrame, 'contentWindow', { value: sandpackWindow });
+    targetDoc.body.appendChild(sandpackFrame);
+
+    const staticPreviewFrame = targetDoc.createElement('iframe');
+    staticPreviewFrame.setAttribute('src', 'https://media-ai.bpbatam.go.id/__csb_artifact/1');
+    staticPreviewFrame.setAttribute('data-artifact-path-preview', '');
+    const staticWindow = {} as Window;
+    Object.defineProperty(staticPreviewFrame, 'contentWindow', { value: staticWindow });
+    targetDoc.body.appendChild(staticPreviewFrame);
+
+    const detached = {
+      document: targetDoc,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+    };
+    const stop = relayFrameMessages(window, detached as unknown as Window);
+    const relay = detached.addEventListener.mock.calls[0][1] as (event: MessageEvent) => void;
+
+    const received: MessageEvent[] = [];
+    const listener = (event: Event) => received.push(event as MessageEvent);
+    window.addEventListener('message', listener);
+
+    /* Mounted Sandpack iframe matching both source and origin is relayed. */
+    relay(
+      new MessageEvent('message', {
+        data: { codesandbox: true, type: 'ready' },
+        source: sandpackWindow,
+        origin: 'https://media-ai.bpbatam.go.id',
+      }),
+    );
+    expect(received).toHaveLength(1);
+
+    /* Unrelated foreign origin and static artifact preview iframe are blocked. */
+    relay(
+      new MessageEvent('message', {
+        data: { type: 'evil' },
+        source: {} as Window,
+        origin: 'https://evil.example',
+      }),
+    );
+    relay(
+      new MessageEvent('message', {
+        data: { type: 'artifact-spoof' },
+        source: staticWindow,
+        origin: 'https://media-ai.bpbatam.go.id',
+      }),
+    );
+    relay(
+      new MessageEvent('message', {
+        data: { type: 'wrong-origin' },
+        source: sandpackWindow,
+        origin: 'https://evil.example',
+      }),
+    );
+    expect(received).toHaveLength(1);
+
+    window.removeEventListener('message', listener);
+    stop();
   });
 });
 

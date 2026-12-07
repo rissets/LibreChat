@@ -37,6 +37,11 @@ import {
   SystemRoles,
 } from 'librechat-data-provider';
 import { verifyOidcAccessToken, extractBearerToken } from '~/auth/oidc';
+import {
+  createEmbeddingDelegationToken,
+  verifyEmbeddingDelegationToken,
+} from '~/crypto/jwt';
+export { createEmbeddingDelegationToken, verifyEmbeddingDelegationToken } from '~/crypto/jwt';
 import { tokenConfigCache } from '~/cache';
 import { getScopedTokenConfigKey } from '~/endpoints/keys';
 import type { EndpointTokenConfig } from '~/types';
@@ -557,10 +562,38 @@ interface BridgeDependencies {
     input: RecordAuditEntryInput,
     options?: RecordAuditEntryOptions,
   ) => Promise<unknown>;
+  delegationSecret?: string;
+  consumeDelegationJti?: (jtiKey: string, ttlSeconds: number) => Promise<boolean> | boolean;
+  mintScopedEmbeddingToken?: (input: {
+    userId: string;
+    model: string;
+    capability: 'embedding' | 'rerank';
+    key: string;
+    ttlSeconds: number;
+  }) => Promise<string> | string;
 }
 export function createGatewayBridge(
   deps: BridgeDependencies,
 ): (req: Request, res: Response) => Promise<void> {
+  const consumedDelegationJtis = new Map<string, number>();
+
+  const consumeDelegationJti = async (jtiKey: string, ttlSeconds: number): Promise<boolean> => {
+    if (deps.consumeDelegationJti) {
+      return Boolean(await deps.consumeDelegationJti(jtiKey, ttlSeconds));
+    }
+    const nowMs = Date.now();
+    for (const [key, expiresAtMs] of consumedDelegationJtis.entries()) {
+      if (expiresAtMs <= nowMs) {
+        consumedDelegationJtis.delete(key);
+      }
+    }
+    if (consumedDelegationJtis.has(jtiKey)) {
+      return false;
+    }
+    consumedDelegationJtis.set(jtiKey, nowMs + ttlSeconds * 1000);
+    return true;
+  };
+
   return async (req: Request, res: Response) => {
     const c: GatewayDeps | null = gatewayConfig();
     if (!c) {
@@ -649,14 +682,26 @@ export function createGatewayBridge(
         roles.includes('bp:resolve') &&
         identity.azp === 'bpbatam-rag-service'
       ) {
-        const id = String(req.query.user_id ?? '');
+        const rawDelegation = req.headers['x-embedding-delegation'];
+        if (typeof rawDelegation !== 'string' || !rawDelegation.trim()) {
+          res.status(403).json({ code: 'SUBJECT_NOT_DELEGATED' });
+          return;
+        }
+        const claims = verifyEmbeddingDelegationToken(rawDelegation.trim(), {
+          secret: deps.delegationSecret,
+        });
+        if (!claims) {
+          res.status(403).json({ code: 'DELEGATION_INVALID' });
+          return;
+        }
+        const id = claims.sub;
         if (!/^[a-f0-9]{24}$/i.test(id)) {
           res.status(422).json({ code: 'USER_ID_REQUIRED' });
           return;
         }
-        const person = await deps.getUserById(id);
-        if (!person || (person as ManagedUser).governanceDisabled) {
-          res.status(403).json({ code: 'PRINCIPAL_UNAVAILABLE' });
+        const requestedUserId = req.query.user_id !== undefined ? String(req.query.user_id) : '';
+        if (requestedUserId && requestedUserId !== id) {
+          res.status(403).json({ code: 'DELEGATION_SUBJECT_MISMATCH' });
           return;
         }
         const capability = req.query.capability ?? 'embedding';
@@ -666,6 +711,16 @@ export function createGatewayBridge(
           (requestedModel !== undefined && (typeof requestedModel !== 'string' || !requestedModel))
         ) {
           res.status(422).json({ code: 'INVALID_RAG_MODEL_REQUEST' });
+          return;
+        }
+        const remainingTtl = Math.max(1, claims.exp - Math.floor(Date.now() / 1000));
+        if (!(await consumeDelegationJti(`${claims.jti}:${capability}`, remainingTtl))) {
+          res.status(403).json({ code: 'DELEGATION_REPLAYED' });
+          return;
+        }
+        const person = await deps.getUserById(id);
+        if (!person || (person as ManagedUser).governanceDisabled) {
+          res.status(403).json({ code: 'PRINCIPAL_UNAVAILABLE' });
           return;
         }
         const credential = await resolveManagedCredential(person, c.endpoint, undefined, c, capability, {
@@ -678,7 +733,41 @@ export function createGatewayBridge(
           });
           return;
         }
-        res.json({ baseURL: credential.baseURL, key: credential.key, model });
+        await deps.recordAuditEntry({
+          action: 'user.updated',
+          outcome: 'success',
+          severity: 'info',
+          actor: {
+            type: 'service',
+            id: String(identity.sub ?? ''),
+            name: String(identity.azp ?? 'bpbatam-rag-service'),
+          },
+          target: { type: 'user', id },
+          metadata: {
+            operation: 'embedding-credential',
+            capability,
+            jti: claims.jti,
+          },
+        });
+        res.setHeader?.('Cache-Control', 'no-store');
+        if (deps.mintScopedEmbeddingToken) {
+          const scopedToken = await deps.mintScopedEmbeddingToken({
+            userId: id,
+            model,
+            capability,
+            key: credential.key,
+            ttlSeconds: remainingTtl,
+          });
+          res.json({
+            baseURL: credential.baseURL,
+            token: scopedToken,
+            key: scopedToken,
+            model,
+            expiresAt: claims.exp,
+          });
+          return;
+        }
+        res.json({ baseURL: credential.baseURL, key: credential.key, model, expiresAt: claims.exp });
         return;
       }
 
