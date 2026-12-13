@@ -1,6 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
+const { ipKeyGenerator } = rateLimit;
 const { logger } = require('@librechat/data-schemas');
 
 const router = express.Router();
@@ -214,7 +215,13 @@ function createSsoTokenLimiter(overrides = {}) {
     limit: Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : DEFAULT_SSO_TOKEN_RATE_MAX,
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: () => 'sso-adapter-token',
+    keyGenerator: (req) => {
+      // VA-51: Scope SSO token rate limiting per client IP + client_id so one caller cannot DoS all logins.
+      const clientIp = ipKeyGenerator(req.ip || req.socket?.remoteAddress || 'unknown');
+      const clientId =
+        typeof req.body?.client_id === 'string' ? req.body.client_id.trim().slice(0, 64) : '';
+      return `sso-adapter-token:${clientIp}:${clientId || 'anon'}`;
+    },
     handler: (_req, res) =>
       res.status(429).json({
         error: 'rate_limited',

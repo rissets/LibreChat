@@ -341,6 +341,12 @@ router.get('/:conversationId', async (req, res) => {
 
   if (convo && convo.subagentThread == null) {
     res.status(200).json(convo);
+  } else if (req.query?.pendingOk === '1') {
+    const activeJob = await GenerationJobManager.getJob(conversationId);
+    if (activeJob && activeJob.metadata?.userId === req.user.id) {
+      return res.status(204).end();
+    }
+    res.status(404).end();
   } else {
     res.status(404).end();
   }

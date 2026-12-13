@@ -51,7 +51,12 @@ router.get('/', async (req, res) => {
  */
 router.post('/', async (req, res) => {
   try {
-    const tag = await createConversationTag(req.user.id, req.body);
+    // VA-94: Reject empty/whitespace or overly long tag names with 400.
+    const rawTag = typeof req.body?.tag === 'string' ? req.body.tag.trim() : '';
+    if (!rawTag || rawTag.length > 100) {
+      return res.status(400).json({ error: 'INVALID_TAG', message: 'Tag name is required (1-100 chars)' });
+    }
+    const tag = await createConversationTag(req.user.id, { ...req.body, tag: rawTag });
     res.status(200).json(tag);
   } catch (error) {
     logger.error('Error creating conversation tag:', error);

@@ -818,6 +818,76 @@ const pruneToolResourceFileIdsForAgent = async ({
  * @param {ServerResponse} res - The response object.
  * @returns {Promise<Agent>} 201 - success response - application/json
  */
+/**
+ * VA-78 / VA-95: Reject retired/unconfigured agent providers (e.g. legacy Rissets)
+ * when not present in built-in endpoints or active custom endpoints config.
+ */
+const BUILTIN_AGENT_PROVIDERS = new Set([
+  'openAI',
+  'anthropic',
+  'google',
+  'azureOpenAI',
+  'bedrock',
+  'agents',
+  'assistants',
+  'azureAssistants',
+  'DigiPod',
+]);
+
+const isConfiguredAgentProvider = (appConfig, provider) => {
+  if (!provider || typeof provider !== 'string') {
+    return false;
+  }
+  if (BUILTIN_AGENT_PROVIDERS.has(provider)) {
+    return true;
+  }
+  const customEndpoints = appConfig?.endpoints?.custom ?? [];
+  return customEndpoints.some((ep) => ep?.name === provider);
+};
+
+/**
+ * VA-86: DFS cycle detection for subagent delegation graphs (`subagents.agent_ids` and `edges`).
+ * Rejects self-references (`rootId -> rootId`) and indirect cycles (`A -> B -> A`).
+ */
+const hasSubagentDelegationCycle = async (rootAgentId, directChildIds) => {
+  const initial = Array.from(new Set((directChildIds ?? []).filter(Boolean)));
+  if (initial.length === 0) {
+    return false;
+  }
+  if (initial.includes(rootAgentId)) {
+    return true;
+  }
+  const visited = new Set([rootAgentId]);
+  const stack = [...initial];
+  while (stack.length > 0) {
+    const currentId = stack.pop();
+    if (!currentId) continue;
+    if (currentId === rootAgentId) {
+      return true;
+    }
+    if (visited.has(currentId)) {
+      continue;
+    }
+    visited.add(currentId);
+    const child = await db.getAgent({ id: currentId });
+    if (!child) continue;
+    const nextIds = [
+      ...(child.subagents?.agent_ids ?? []),
+      ...(child.subagents?.graph?.agent_ids ?? []),
+      ...(child.edges ?? []).flatMap((e) => (Array.isArray(e?.to) ? e.to : e?.to ? [e.to] : [])),
+    ];
+    for (const nextId of nextIds) {
+      if (nextId === rootAgentId) {
+        return true;
+      }
+      if (nextId && !visited.has(nextId)) {
+        stack.push(nextId);
+      }
+    }
+  }
+  return false;
+};
+
 const createAgentHandler = async (req, res) => {
   try {
     /**
@@ -854,6 +924,12 @@ const createAgentHandler = async (req, res) => {
     }
 
     applyAgentInferenceInput(agentData, undefined, req.config);
+    if (!isConfiguredAgentProvider(req.config, agentData.provider)) {
+      return res.status(400).json({
+        error: 'INVALID_AGENT_PROVIDER',
+        message: `Agent provider '${agentData.provider}' is not active in the configured model catalog`,
+      });
+    }
     if (!(await validateManagedAgentModelSelection(req.user, agentData.provider, agentData.model))) {
       return res.status(403).json({ error: 'MODEL_NOT_ASSIGNED' });
     }
@@ -865,6 +941,17 @@ const createAgentHandler = async (req, res) => {
       '',
       agentData.id,
     );
+    const createSubagentTargets = [
+      ...(agentData.subagents?.agent_ids ?? []),
+      ...(agentData.subagents?.graph?.agent_ids ?? []),
+      ...(agentData.edges ?? []).flatMap((e) => (Array.isArray(e?.to) ? e.to : e?.to ? [e.to] : [])),
+    ];
+    if (await hasSubagentDelegationCycle(agentData.id, createSubagentTargets)) {
+      return res.status(400).json({
+        error: 'AGENT_DELEGATION_CYCLE',
+        message: 'Subagent delegation graph cannot contain self-references or cycles',
+      });
+    }
 
     if (agentData.tool_resources) {
       await pruneToolResourceFileIdsForAgent({
@@ -1333,6 +1420,21 @@ const updateAgentHandler = async (req, res) => {
       return res.status(subagentReferenceError.status).json(subagentReferenceError.body);
     }
 
+    const updateSubagentTargets = [
+      ...(updateData.subagents?.agent_ids ?? []),
+      ...(updateData.subagents?.graph?.agent_ids ?? []),
+      ...(updateData.edges ?? []).flatMap((e) => (Array.isArray(e?.to) ? e.to : e?.to ? [e.to] : [])),
+    ];
+    if (
+      updateSubagentTargets.length > 0 &&
+      (await hasSubagentDelegationCycle(id, updateSubagentTargets))
+    ) {
+      return res.status(400).json({
+        error: 'AGENT_DELEGATION_CYCLE',
+        message: 'Subagent delegation graph cannot contain self-references or cycles',
+      });
+    }
+
     // Convert OCR to context in incoming updateData
     convertOcrToContextInPlace(updateData);
 
@@ -1343,6 +1445,16 @@ const updateAgentHandler = async (req, res) => {
     }
 
     applyAgentInferenceInput(updateData, existingAgent, req.config);
+    const effectiveProvider = updateData.provider ?? existingAgent.provider;
+    if (
+      (updateData.provider !== undefined || updateData.model !== undefined) &&
+      !isConfiguredAgentProvider(req.config, effectiveProvider)
+    ) {
+      return res.status(400).json({
+        error: 'INVALID_AGENT_PROVIDER',
+        message: `Agent provider '${effectiveProvider}' is not active in the configured model catalog`,
+      });
+    }
     if (
       (updateData.provider !== undefined || updateData.model !== undefined) &&
       !(await validateManagedAgentModelSelection(

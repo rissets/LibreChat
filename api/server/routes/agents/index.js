@@ -192,6 +192,10 @@ router.use(uaParser);
  */
 router.get('/chat/stream/:streamId', async (req, res) => {
   const { streamId } = req.params;
+  // VA-58: Reject malformed streamId with 400 instead of unhandled 500.
+  if (typeof streamId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(streamId)) {
+    return res.status(400).json({ error: 'INVALID_STREAM_ID', message: 'Invalid streamId format' });
+  }
   const isResume = req.query.resume === 'true';
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
   const rawGenerationCreatedAt = req.query.generationCreatedAt;

@@ -192,7 +192,25 @@ const deleteUserMcpServers = (userId) =>
 const updateUserPluginsController = async (req, res) => {
   const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
   const { user } = req;
-  const { pluginKey, action, auth, isEntityTool } = req.body;
+  const { pluginKey, action, auth, isEntityTool } = req.body ?? {};
+  // VA-94: Validate pluginKey and action strictly before mutating user plugins.
+  if (
+    typeof pluginKey !== 'string' ||
+    !pluginKey.trim() ||
+    pluginKey.length > 128 ||
+    (action !== 'install' && action !== 'uninstall')
+  ) {
+    return res.status(400).json({
+      error: 'INVALID_PLUGIN_REQUEST',
+      message: 'pluginKey (1-128 chars) and action (install|uninstall) are required',
+    });
+  }
+  if (!isEntityTool && Array.isArray(user?.plugins) && user.plugins.length >= 100 && action === 'install') {
+    return res.status(400).json({
+      error: 'PLUGIN_LIMIT_EXCEEDED',
+      message: 'Maximum number of installed plugins reached',
+    });
+  }
   try {
     if (!isEntityTool) {
       await db.updateUserPlugins(user._id, user.plugins, pluginKey, action);

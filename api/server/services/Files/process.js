@@ -806,6 +806,13 @@ const filterEnabledConsumers = async (req, agentTools, roleGrants) => {
   return disabled.size > 0 ? agentTools.filter((tool) => !disabled.has(tool)) : agentTools;
 };
 
+const createUserUploadError = (message, statusCode = 400, errorCode = 'INVALID_UPLOAD_REQUEST') => {
+  const err = new Error(message);
+  err.userErrorStatusCode = statusCode;
+  err.errorCode = errorCode;
+  return err;
+};
+
 const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   const { file } = req;
   const appConfig = req.config;
@@ -831,7 +838,11 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
   if (agent_id && !tool_resource && !messageAttachment) {
     if (legacyUploadUX) {
-      throw new Error('No tool resource provided for agent file upload');
+      throw createUserUploadError(
+        'No tool resource provided for agent file upload',
+        400,
+        'INVALID_UPLOAD_REQUEST',
+      );
     }
   }
 
@@ -884,30 +895,42 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   });
 
   if (destination.rejection === 'no-consumer') {
-    throw new Error(
+    throw createUserUploadError(
       `Files of type ${file.mimetype} are not sent to the model here, and this conversation has no agent whose tools could read them. Attach it to an agent with the code interpreter or file search enabled, or upload a supported file type.`,
+      400,
+      'UNSUPPORTED_FILE_DESTINATION',
     );
   }
   if (destination.rejection === 'context-disabled') {
-    throw new Error(
+    throw createUserUploadError(
       `Files of type ${file.mimetype} are saved to an agent as extracted text, and the context capability is disabled. Enable it for Agents, or attach the file to a message instead.`,
+      400,
+      'UNSUPPORTED_FILE_DESTINATION',
     );
   }
   if (destination.rejection === 'no-agent-resource') {
-    throw new Error(
+    throw createUserUploadError(
       `Files of type ${file.mimetype} cannot be saved to an agent on their own. Attach the file to a message, or enable the code interpreter or file search so the agent has somewhere to keep it.`,
+      400,
+      'UNSUPPORTED_FILE_DESTINATION',
     );
   }
   effectiveToolResource = destination.toolResource;
 
   if (effectiveToolResource && !canToolResourceConsume(effectiveToolResource, file.mimetype)) {
-    throw new Error(
+    throw createUserUploadError(
       `Files of type ${file.mimetype} cannot be read by ${TOOL_RESOURCE_LABELS[effectiveToolResource] ?? effectiveToolResource}.`,
+      400,
+      'UNSUPPORTED_FILE_TYPE',
     );
   }
 
   if (!messageAttachment && !agent_id) {
-    throw new Error('No agent ID provided for agent file upload');
+    throw createUserUploadError(
+      'No agent ID provided for agent file upload',
+      400,
+      'AGENT_OR_MESSAGE_REQUIRED',
+    );
   }
 
   const retentionExpiryPromise = getAgentFileRetentionExpiry({
@@ -926,7 +949,11 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       (await checkCapability(req, AgentCapabilities.execute_code)) &&
       toolRoleGrants?.runCode === true;
     if (!isCodeEnabled) {
-      throw new Error('Code execution is not enabled for Agents');
+      throw createUserUploadError(
+        'Code execution is not enabled for Agents',
+        403,
+        'TOOL_RESOURCE_DISABLED',
+      );
     }
     /* Only an explicit choice uploads here. A promoted destination has no user decision
      * behind it and the agent's code deployment is resolved per turn, so uploading now
@@ -943,7 +970,11 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       (await checkCapability(req, AgentCapabilities.file_search)) &&
       toolRoleGrants?.fileSearch === true;
     if (!isFileSearchEnabled) {
-      throw new Error('File search is not enabled for Agents');
+      throw createUserUploadError(
+        'File search is not enabled for Agents',
+        403,
+        'TOOL_RESOURCE_DISABLED',
+      );
     }
     // Note: File search processing continues to dual storage logic below
   } else if (effectiveToolResource === EToolResources.context) {

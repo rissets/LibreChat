@@ -1,4 +1,6 @@
 import type { FiltersConfig } from 'librechat-data-provider';
+import type { Agent } from 'librechat-data-provider';
+import { retainAgentInferenceInput } from '../../agents/inference';
 import {
   extractAgentContent,
   extractAssistantActionContent,
@@ -2154,5 +2156,56 @@ describe('submitted content adapters', () => {
     expect(() => extractToolArgumentContent({ output: throwing })).toThrow(
       ContentTraversalLimitError,
     );
+  });
+
+  it('ignores server-injected llmConfig credentials on initialized agents while still scanning user model_parameters', () => {
+    const runtimeAgent = {
+      id: 'ephemeral',
+      provider: 'openAI',
+      instructions: 'Be helpful',
+      model_parameters: {
+        model: 'digipod/deepseek-v4.1-flash',
+        apiKey: 'sk-bp-managed-runtime-secret-123456',
+        openAIApiKey: 'sk-bp-managed-runtime-secret-123456',
+        configuration: {
+          baseURL: 'http://gateway-bp:8090/v1',
+          defaultHeaders: { Authorization: 'Bearer server-secret-token' },
+        },
+      },
+    } as unknown as Agent;
+
+    // Without retainAgentInferenceInput (e.g. raw JSON submission), sk-* in model_parameters is still extracted.
+    const rawFragments = extractAgentContent(
+      runtimeAgent as unknown as Parameters<typeof extractAgentContent>[0],
+    );
+    expect(rawFragments.some((f) => f.text.includes('sk-bp-managed-runtime-secret-123456'))).toBe(
+      true,
+    );
+
+    // After initializeAgent stamps retainAgentInferenceInput, only pre-credential parameters are inspected.
+    retainAgentInferenceInput(runtimeAgent, 'DigiPod', {
+      model: 'digipod/deepseek-v4.1-flash',
+      temperature: 0.7,
+    });
+    const initializedFragments = extractAgentContent(
+      runtimeAgent as unknown as Parameters<typeof extractAgentContent>[0],
+    );
+    expect(
+      initializedFragments.some((f) => f.text.includes('sk-bp-managed-runtime-secret-123456')),
+    ).toBe(false);
+    expect(initializedFragments.some((f) => f.text.includes('Bearer server-secret-token'))).toBe(
+      false,
+    );
+    expect(initializedFragments.some((f) => f.text === 'digipod/deepseek-v4.1-flash')).toBe(true);
+
+    // User-submitted credentials retained in inference input are still caught.
+    retainAgentInferenceInput(runtimeAgent, 'DigiPod', {
+      model: 'digipod/deepseek-v4.1-flash',
+      userSecret: 'sk-user-leaked-token-999',
+    });
+    const leakedFragments = extractAgentContent(
+      runtimeAgent as unknown as Parameters<typeof extractAgentContent>[0],
+    );
+    expect(leakedFragments.some((f) => f.text.includes('sk-user-leaked-token-999'))).toBe(true);
   });
 });

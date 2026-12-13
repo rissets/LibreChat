@@ -1,12 +1,18 @@
 const express = require('express');
 const {
+  generateCheckAccess,
   reportLocatorTraversalFailure,
   createResetToolApprovalController,
   createContentFilter,
   extractToolArgumentContent,
 } = require('@librechat/api');
 const { callTool, verifyToolAuth, getToolCalls } = require('~/server/controllers/tools');
-const { ResourceType, PermissionBits } = require('librechat-data-provider');
+const {
+  ResourceType,
+  PermissionBits,
+  PermissionTypes,
+  Permissions,
+} = require('librechat-data-provider');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { resolveAllMcpConfigs } = require('~/server/services/MCP');
@@ -16,6 +22,12 @@ const { toolCallLimiter } = require('~/server/middleware');
 
 const approvalStorage = require('~/models');
 const router = express.Router();
+// VA-90: Restrict tool inventory enumeration to principals permitted to create agents
+const checkAgentToolListAccess = generateCheckAccess({
+  permissionType: PermissionTypes.AGENTS,
+  permissions: [Permissions.USE, Permissions.CREATE],
+  getRoleByName: approvalStorage.getRoleByName,
+});
 router.post(
   '/approvals/reset',
   toolCallLimiter,
@@ -55,7 +67,7 @@ const filterToolArguments = createContentFilter({
  * @route GET /agents/tools
  * @returns {TPlugin[]} 200 - application/json
  */
-router.get('/', getAvailableTools);
+router.get('/', checkAgentToolListAccess, getAvailableTools);
 
 /**
  * Get a list of tool calls.

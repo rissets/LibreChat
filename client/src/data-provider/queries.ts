@@ -126,10 +126,14 @@ export const useRunningConversationsQuery = (
         queryKey: [QueryKeys.runningConversation, conversationId],
         queryFn: async ({ signal }): Promise<t.TConversation | null> => {
           try {
-            const [conversation, isShared] = await Promise.all([
-              dataService.getConversationById(conversationId, signal),
-              hasActiveSharedLink(conversationId, signal),
-            ]);
+            const conversation = await dataService.getConversationById(conversationId, signal, {
+              pendingOk: '1',
+            });
+            signal?.throwIfAborted();
+            if (!conversation || typeof conversation !== 'object') {
+              return null;
+            }
+            const isShared = await hasActiveSharedLink(conversationId, signal);
             signal?.throwIfAborted();
             return isShared === undefined ? conversation : { ...conversation, isShared };
           } catch (error) {

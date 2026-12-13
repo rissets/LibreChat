@@ -1085,8 +1085,16 @@ export const listConversations = (
   return request.get(endpoints.conversations(params ?? {}));
 };
 
-export function getConversationById(id: string, signal?: AbortSignal): Promise<s.TConversation> {
-  return request.get(endpoints.conversationById(id), signal ? { signal } : undefined);
+export function getConversationById(
+  id: string,
+  signal?: AbortSignal,
+  params?: { pendingOk?: '1' },
+): Promise<s.TConversation> {
+  const config = {
+    ...(signal ? { signal } : {}),
+    ...(params ? { params } : {}),
+  };
+  return request.get(endpoints.conversationById(id), Object.keys(config).length ? config : undefined);
 }
 
 export function updateConversation(

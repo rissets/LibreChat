@@ -242,7 +242,7 @@ const downloadCodeOutputBuffer = async ({
       },
       httpAgent: codeServerHttpAgent,
       httpsAgent: codeServerHttpsAgent,
-      timeout: 15000,
+      timeout: 60000,
       ...(Number.isFinite(maxBytes) && maxBytes >= 0
         ? {
             maxContentLength: maxBytes,
@@ -1068,7 +1068,7 @@ async function readSandboxFile({
       },
       httpAgent: codeServerHttpAgent,
       httpsAgent: codeServerHttpsAgent,
-      timeout: 15000,
+      timeout: 60000,
     });
   } catch (error) {
     logAxiosError({
@@ -1572,7 +1572,7 @@ async function execSandboxImageChunk({
           },
           httpAgent: codeServerHttpAgent,
           httpsAgent: codeServerHttpsAgent,
-          timeout: 15000,
+          timeout: 60000,
           signal,
         });
       },
@@ -1666,7 +1666,7 @@ async function writeSandboxFile({
       },
       httpAgent: codeServerHttpAgent,
       httpsAgent: codeServerHttpsAgent,
-      timeout: 15000,
+      timeout: 60000,
     });
     const result = response?.data ?? {};
     if (result.stderr && (result.stdout == null || result.stdout === '')) {

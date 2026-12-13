@@ -1,4 +1,6 @@
 import { isProxy } from 'node:util/types';
+import type { Agent } from 'librechat-data-provider';
+import { restoreAgentInferenceInput } from '../../agents/inference';
 import type { ContentFieldMap, ContentSource, JsonPointer, TextContentFragment } from '../types';
 import type { ContentTraversalScope, VisitNestedStringsBudget } from './nested';
 import {
@@ -680,8 +682,12 @@ export function extractAgentContent(
     traversalErrors,
     traversalBudget,
   );
+  // Restore pre-credential inference parameters on initialized agents so server-injected
+  // llmConfig secrets (e.g. apiKey: "sk-...") are not flagged as user request_fields.
   collectTraversalAwareContent(fragments, traversalErrors, () =>
-    extractModelParameterContent(input),
+    extractModelParameterContent(
+      input != null ? (restoreAgentInferenceInput(input as Agent) as AgentContentInput) : input,
+    ),
   );
   throwCollectedTraversalErrors(fragments, traversalErrors);
   return fragments;

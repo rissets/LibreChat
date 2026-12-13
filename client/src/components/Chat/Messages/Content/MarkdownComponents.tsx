@@ -6,6 +6,7 @@ import {
   triggerDownload,
   resolveInlineMedia,
   toAbsoluteFilePath,
+  isSafeMarkdownImageUrl,
 } from '~/utils';
 import Mermaid, { MermaidErrorBoundary } from '~/components/Messages/Content/Mermaid';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
@@ -303,8 +304,23 @@ export const img: React.ElementType = memo(function MarkdownImage({
   const fixedSrc = useMemo(() => {
     if (!src) return src;
     const resolved = resolveInlineMedia(src, attachmentsByName)?.filepath ?? src;
-    return toAbsoluteFilePath(resolved, baseURL);
+    const candidate = toAbsoluteFilePath(resolved, baseURL);
+    if (!isSafeMarkdownImageUrl(candidate, baseURL)) {
+      return null;
+    }
+    return candidate;
   }, [src, baseURL, attachmentsByName]);
+
+  if (fixedSrc === null) {
+    return (
+      <span
+        className="inline-block rounded border border-border-medium px-2 py-0.5 text-xs text-text-secondary"
+        title="External markdown image blocked for security (VA-77)"
+      >
+        {alt || 'External image blocked'}
+      </span>
+    );
+  }
 
   return <img src={fixedSrc} alt={alt} title={title} className={className} style={style} />;
 });

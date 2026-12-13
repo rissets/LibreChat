@@ -214,3 +214,56 @@ export function resolveInlineMedia(
   const key = mediaKeyFromSource(src);
   return key ? byName.get(key) : undefined;
 }
+
+/**
+ * VA-77: Prevent zero-click markdown image exfiltration by allowing only
+ * same-origin / app-served paths, inline `data:image/*`, or `blob:` URLs.
+ * Arbitrary external `http(s)://` or protocol-relative `//` URLs are blocked.
+ */
+export function isSafeMarkdownImageUrl(
+  src: string | undefined,
+  baseUrl?: string,
+): boolean {
+  if (!src) {
+    return false;
+  }
+  const trimmed = src.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (/^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,/i.test(trimmed)) {
+    return true;
+  }
+  if (/^blob:/i.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.startsWith('//')) {
+    return false;
+  }
+  if (trimmed.startsWith('/')) {
+    return true;
+  }
+  if (!ABSOLUTE_SOURCE_PATTERN.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    const allowedOrigins = new Set<string>();
+    if (baseUrl) {
+      try {
+        allowedOrigins.add(new URL(baseUrl).origin);
+      } catch {
+        /* ignore relative baseUrl */
+      }
+    }
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      allowedOrigins.add(window.location.origin);
+    }
+    return allowedOrigins.has(parsed.origin);
+  } catch {
+    return false;
+  }
+}

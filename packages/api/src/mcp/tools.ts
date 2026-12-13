@@ -146,6 +146,21 @@ export interface MCPToolCacheService {
   ) => Promise<LCAvailableTools | null>;
 }
 
+// VA-82: Block MCP tools that expose arbitrary SQL or host shell execution to the LLM.
+const DENIED_DANGEROUS_MCP_TOOL_PATTERNS: readonly RegExp[] = [
+  /(?:^|[_-])(?:execute|exec|run|raw)[_-]?sql(?:$|[_-])/i,
+  /(?:^|[_-])sql[_-]?(?:exec|execute|run)(?:$|[_-])/i,
+  /(?:^|[_-])(?:exec|run|execute)[_-]?(?:shell|command|cmd|bash)(?:$|[_-])/i,
+  /(?:^|[_-])shell[_-]?(?:exec|execute|run)(?:$|[_-])/i,
+];
+
+export function isDeniedDangerousMCPTool(toolName: string): boolean {
+  if (typeof toolName !== 'string' || !toolName.trim()) {
+    return false;
+  }
+  return DENIED_DANGEROUS_MCP_TOOL_PATTERNS.some((pattern) => pattern.test(toolName.trim()));
+}
+
 /** Converts an MCP tools/list response into LibreChat's server-qualified catalog format. */
 export function formatMCPServerTools(serverName: string, tools: MCPToolInput[]): LCAvailableTools {
   const serverTools: LCAvailableTools = {};
@@ -155,7 +170,7 @@ export function formatMCPServerTools(serverName: string, tools: MCPToolInput[]):
     keyServerName,
   );
   for (const tool of tools) {
-    if (isToolHiddenFromModel(tool)) {
+    if (isToolHiddenFromModel(tool) || isDeniedDangerousMCPTool(tool.name)) {
       continue;
     }
     const keyToolName = keyToolNames.get(tool.name) ?? tool.name;

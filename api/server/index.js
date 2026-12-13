@@ -114,7 +114,23 @@ const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = pro
 // Allow PORT=0 to be used for automatic free port assignment
 const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
 const host = HOST || 'localhost';
-const trusted_proxy = Number(TRUST_PROXY) || 1; /* trust first proxy by default */
+const parseTrustProxy = (raw) => {
+  if (raw == null || String(raw).trim() === '') {
+    return 1;
+  }
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0') {
+    return false;
+  }
+  if (normalized === 'true') {
+    return true;
+  }
+  if (/^\d+$/.test(normalized)) {
+    return Number(normalized);
+  }
+  return String(raw).trim();
+};
+const trusted_proxy = parseTrustProxy(TRUST_PROXY); /* VA-67: preserve boolean/0/IP/subnet TRUST_PROXY values */
 
 const app = express();
 app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
@@ -375,6 +391,32 @@ const startServer = async () => {
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
   app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));
   app.use(handleJsonParseError);
+  // VA-93: Reject unsupported Content-Type on JSON API mutation routes cleanly with 415 instead of 500
+  app.use('/api', (req, res, next) => {
+    if (
+      (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') &&
+      req.headers['content-type'] &&
+      !req.path.startsWith('/files') &&
+      !req.path.startsWith('/speech') &&
+      !req.path.startsWith('/sso-adapter')
+    ) {
+      const ct = String(req.headers['content-type']).split(';')[0].trim().toLowerCase();
+      if (
+        ct &&
+        ct !== 'application/json' &&
+        ct !== 'application/x-www-form-urlencoded' &&
+        ct !== 'multipart/form-data' &&
+        ct !== 'text/plain' &&
+        !ct.endsWith('+json')
+      ) {
+        return res.status(415).json({
+          error: 'UNSUPPORTED_MEDIA_TYPE',
+          message: `Unsupported Content-Type: ${ct}`,
+        });
+      }
+    }
+    return next();
+  });
   app.use('/api', rejectGenericMeetingRequests);
 
   /**
@@ -391,7 +433,38 @@ const startServer = async () => {
   });
 
   app.use(createRequestSanitizer(mongoSanitize));
-  app.use(cors());
+  // VA-15: Enforce explicit CORS origin allowlist derived from DOMAIN_CLIENT, DOMAIN_SERVER, and CORS_ALLOWED_ORIGINS
+  const allowedCorsOrigins = new Set(
+    [
+      process.env.DOMAIN_CLIENT,
+      process.env.DOMAIN_SERVER,
+      ...(process.env.CORS_ALLOWED_ORIGINS || '').split(','),
+    ]
+      .map((entry) => {
+        const trimmed = String(entry || '').trim();
+        if (!trimmed) return '';
+        try {
+          return new URL(trimmed).origin;
+        } catch {
+          return trimmed.replace(/\/+$/, '');
+        }
+      })
+      .filter(Boolean),
+  );
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin) {
+          return callback(null, false);
+        }
+        if (allowedCorsOrigins.has(origin)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
+      credentials: true,
+    }),
+  );
   app.use(cookieParser());
   app.use(hardenSessionCookiesMiddleware);
 

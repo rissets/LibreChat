@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('fs').promises;
 const express = require('express');
 const { logger, SystemCapabilities } = require('@librechat/data-schemas');
@@ -191,31 +192,40 @@ router.delete('/', async (req, res) => {
     const sendDeleteResult = (result, successMessage) =>
       res.status(200).json(buildDeleteFilesResponse(result, successMessage));
 
-    const { files: _files } = req.body;
+    const { files: _files } = req.body ?? {};
+    if (!Array.isArray(_files) || _files.length === 0) {
+      return res.status(400).json({
+        error: 'INVALID_DELETE_FILES_REQUEST',
+        message: 'A non-empty files array with valid file_id values is required',
+      });
+    }
 
     /** @type {MongoFile[]} */
-    const files = _files.filter((file) => {
-      if (!file.file_id) {
+    // VA-79: Validate file_id strictly; do not silently drop entries missing filepath and return 204.
+    const validFileEntries = _files.filter((file) => {
+      if (!file || typeof file.file_id !== 'string' || !file.file_id.trim()) {
         return false;
       }
-      if (!file.filepath) {
-        return false;
-      }
-
       if (/^(file|assistant)-/.test(file.file_id)) {
         return true;
       }
-
       return isUUID.safeParse(file.file_id).success;
     });
 
-    if (files.length === 0) {
-      res.status(204).json({ message: 'Nothing provided to delete' });
-      return;
+    if (validFileEntries.length === 0) {
+      return res.status(400).json({
+        error: 'INVALID_FILE_IDS',
+        message: 'No valid file_id values provided for deletion',
+      });
     }
 
-    const fileIds = files.map((file) => file.file_id);
+    const fileIds = validFileEntries.map((file) => file.file_id);
     const dbFiles = await db.getFiles({ file_id: { $in: fileIds } });
+    const dbFilesById = new Map(dbFiles.map((f) => [f.file_id, f]));
+    const files = validFileEntries.map((file) => ({
+      ...file,
+      filepath: file.filepath || dbFilesById.get(file.file_id)?.filepath || '',
+    }));
 
     if (req.body.agent_id && req.body.tool_resource) {
       if (!isAgentToolResourceKey(req.body.tool_resource)) {
@@ -246,13 +256,24 @@ router.delete('/', async (req, res) => {
         });
       }
 
+      const attachedFileIds = agent.tool_resources?.[req.body.tool_resource]?.file_ids ?? [];
+      const attachedSet = new Set(attachedFileIds);
+      // VA-79: Return 404 when neither DB records nor agent resource links match the requested file_ids.
+      if (dbFiles.length === 0 && !fileIds.some((id) => attachedSet.has(id))) {
+        return res.status(404).json({
+          error: 'FILES_NOT_FOUND',
+          message: 'None of the requested files were found',
+          missingFileIds: fileIds,
+        });
+      }
+
       const agentDeletion = await deleteAgentResourceFiles(
         {
           agentId: req.body.agent_id,
           agentObjectId: agent._id.toString(),
           toolResource: req.body.tool_resource,
           requestedFileIds: fileIds,
-          attachedFileIds: agent.tool_resources?.[req.body.tool_resource]?.file_ids ?? [],
+          attachedFileIds,
           files: dbFiles.map((file) => ({
             file_id: file.file_id,
             owner: file.user?.toString() ?? null,
@@ -331,6 +352,15 @@ router.delete('/', async (req, res) => {
       const result = await processDeleteRequest({ req, files: req.body.files });
       sendDeleteResult(result, 'File associations removed successfully from Azure Assistant');
       return;
+    }
+
+    // VA-79: Never return 200/204 for a no-op delete of nonexistent file_ids.
+    if (authorizedFiles.length === 0) {
+      return res.status(404).json({
+        error: 'FILES_NOT_FOUND',
+        message: 'None of the requested files were found',
+        missingFileIds: fileIds,
+      });
     }
 
     const result = await processDeleteRequest({ req, files: authorizedFiles });
@@ -791,7 +821,14 @@ const assertLegacyAssistantUploadAllowed = async (req, res, metadata) => {
 };
 
 const handleFileUpload = async (req, res) => {
-  const metadata = req.body;
+  // VA-81: Reject missing or malformed file uploads cleanly with 400 instead of unhandled 500.
+  if (!req.file || typeof req.file.path !== 'string') {
+    return res.status(400).json({
+      error: 'INVALID_FILE_UPLOAD',
+      message: 'A valid multipart file upload is required',
+    });
+  }
+  const metadata = req.body ?? {};
   let cleanup = true;
 
   /** Opened only once auth/validation has passed, right before the potentially
@@ -900,15 +937,16 @@ const handleFileUpload = async (req, res) => {
     ) {
       return;
     }
+    const correlationId = crypto.randomUUID();
     const contentProtectionActive =
       hasActiveFilePolicy(req.config?.filters) ||
       hasActivePiiPatterns(req.config?.messageFilter?.pii);
-    const message = resolveUploadErrorMessage(
+    const resolvedMessage = resolveUploadErrorMessage(
       error,
       'Error processing file',
       contentProtectionActive,
     );
-    logger.error('[/files] Error processing file:', getSafeErrorMetadata(error));
+    logger.error(`[/files][${correlationId}] Error processing file:`, getSafeErrorMetadata(error));
 
     try {
       await fs.unlink(req.file.path);
@@ -917,24 +955,55 @@ const handleFileUpload = async (req, res) => {
       logger.error('[/files] Error deleting file:', getSafeErrorMetadata(cleanupError));
     }
 
+    // VA-98: Distinguish input validation, upstream/RAG dependency failures, and unprocessable files.
     const userErrorStatusCode = error?.userErrorStatusCode;
-    const errorStatusCode =
+    const isExplicitUserStatus =
       Number.isInteger(userErrorStatusCode) &&
       userErrorStatusCode >= 400 &&
-      userErrorStatusCode <= 599
-        ? userErrorStatusCode
-        : 500;
+      userErrorStatusCode <= 599;
+    const isDependencyFailure =
+      !isExplicitUserStatus &&
+      (error?.code === 'ECONNREFUSED' ||
+        error?.code === 'ENOTFOUND' ||
+        error?.code === 'ETIMEDOUT' ||
+        error?.code === 'ECONNRESET' ||
+        (Number.isInteger(error?.response?.status) && error.response.status >= 500) ||
+        /vector|embedding|rag|pgvector|ollama|EMBEDDING_ENTITLEMENT_DENIED/i.test(
+          error?.message ?? '',
+        ));
+
+    let errorStatusCode;
+    let errorCode;
+    let message;
+    if (isExplicitUserStatus) {
+      errorStatusCode = userErrorStatusCode;
+      errorCode = error?.errorCode || 'FILE_UPLOAD_ERROR';
+      message = resolvedMessage;
+    } else if (isDependencyFailure) {
+      errorStatusCode = 503;
+      errorCode = 'FILE_PROCESSING_UNAVAILABLE';
+      message = 'Layanan pemrosesan berkas sedang tidak tersedia. Coba beberapa saat lagi.';
+    } else {
+      errorStatusCode = 422;
+      errorCode = 'FILE_PROCESSING_FAILED';
+      message =
+        resolvedMessage && resolvedMessage !== 'Error processing file'
+          ? resolvedMessage
+          : 'Berkas tidak dapat diproses. Periksa jenis dan ukuran berkas.';
+    }
 
     if (sseStream) {
       sseStream.sendError({
+        error: errorCode,
         message,
+        correlationId,
         code: errorStatusCode,
         temp_file_id: metadata.temp_file_id,
         tool_resource: metadata.tool_resource,
         display_to_user: true,
       });
     } else {
-      res.status(errorStatusCode).json({ message });
+      res.status(errorStatusCode).json({ error: errorCode, message, correlationId });
     }
   } finally {
     if (cleanup) {

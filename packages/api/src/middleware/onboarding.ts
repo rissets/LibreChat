@@ -6,11 +6,18 @@ import { isVerifiedGovernanceRequest } from '../gateway/delegation';
 export const ONBOARDING_REQUIRED_CODE = 'ONBOARDING_REQUIRED';
 export const ONBOARDING_REQUIRED_MESSAGE =
   'Onboarding must be completed before accessing chat services';
+export const ONBOARDING_REVIEW_PENDING_CODE = 'ONBOARDING_REVIEW_PENDING';
+export const ONBOARDING_REVIEW_PENDING_MESSAGE =
+  'Your onboarding review is still pending administrator approval for this resource';
+
+/** VA-45 (Wayfinder #157): Privileged routes blocked while onboarding review_status is pending. */
+const REVIEW_RESTRICTED_PREFIXES = ['/api/gateway/keys', '/api/agents', '/api/files'];
 
 interface OnboardingGateUser {
   id?: string;
   _id?: unknown;
   onboardingCompleted?: boolean;
+  onboardingReviewStatus?: string | null;
   departmentId?: string | null;
   role?: string;
 }
@@ -96,8 +103,33 @@ export function createOnboardingGate(
       return next();
     }
 
-    // Pass if onboarding is complete
+    // Pass if onboarding is complete (enforce VA-45 review_status on restricted routes)
     if (user.onboardingCompleted === true) {
+      const reviewStatus = String(user.onboardingReviewStatus ?? '').toLowerCase();
+      if (reviewStatus === 'pending' && user.role !== 'ADMIN') {
+        const pathname = getRequestPath(req);
+        const isRestricted = REVIEW_RESTRICTED_PREFIXES.some(
+          (prefix) => pathname === prefix || pathname.startsWith(prefix + '/'),
+        );
+        if (isRestricted) {
+          const pendingPayload =
+            options.envelope === 'nested'
+              ? {
+                  error: {
+                    type: 'invalid_request_error',
+                    code: ONBOARDING_REVIEW_PENDING_CODE,
+                    message: ONBOARDING_REVIEW_PENDING_MESSAGE,
+                    param: null,
+                  },
+                }
+              : {
+                  code: ONBOARDING_REVIEW_PENDING_CODE,
+                  message: ONBOARDING_REVIEW_PENDING_MESSAGE,
+                };
+          res.status(403).json(pendingPayload);
+          return;
+        }
+      }
       return next();
     }
 

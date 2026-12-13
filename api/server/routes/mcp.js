@@ -6,6 +6,7 @@ const {
   Permissions,
   PermissionBits,
   PermissionTypes,
+  SystemRoles,
   resolveMCPAppsPolicy,
 } = require('librechat-data-provider');
 const {
@@ -119,6 +120,17 @@ const checkMCPCreate = generateCheckAccess({
   permissions: [Permissions.USE, Permissions.CREATE],
   getRoleByName: db.getRoleByName,
 });
+
+// VA-82 / VA-83: Restrict user-managed MCP server creation/mutation to administrators.
+const requireAdminForMCPMutation = (req, res, next) => {
+  if (req.user?.role !== SystemRoles.ADMIN) {
+    return res.status(403).json({
+      error: 'MCP_ADMIN_REQUIRED',
+      message: 'Forbidden: Only administrators may register or modify MCP servers',
+    });
+  }
+  return next();
+};
 
 /**
  * Get all MCP tools available to the user
@@ -1277,7 +1289,13 @@ router.get('/servers', requireJwtAuth, checkMCPUsePermissions, getMCPServersList
  * @param {MCPServerCreateParams} req.body - The MCP server creation parameters.
  * @returns {MCPServer} 201 - Success response - application/json
  */
-router.post('/servers', requireJwtAuth, checkMCPCreate, createMCPServerController);
+router.post(
+  '/servers',
+  requireJwtAuth,
+  requireAdminForMCPMutation,
+  checkMCPCreate,
+  createMCPServerController,
+);
 
 /**
  * Get single MCP server by ID
@@ -1306,6 +1324,7 @@ router.get(
 router.patch(
   '/servers/:serverName',
   requireJwtAuth,
+  requireAdminForMCPMutation,
   checkMCPCreate,
   canAccessMCPServerResource({
     requiredPermission: PermissionBits.EDIT,
@@ -1323,6 +1342,7 @@ router.patch(
 router.delete(
   '/servers/:serverName',
   requireJwtAuth,
+  requireAdminForMCPMutation,
   checkMCPCreate,
   canAccessMCPServerResource({
     requiredPermission: PermissionBits.DELETE,
