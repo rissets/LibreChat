@@ -30,12 +30,12 @@ async function resizeImageBuffer(inputBuffer, resolution, endpoint) {
     }
   }
 
+  const metadata = await sharp(inputBuffer).metadata();
   let newWidth, newHeight;
   let resizeOptions = { fit: 'inside', withoutEnlargement: true };
 
   if (customPercent != null || customPx != null) {
     // percentage-based resize
-    const metadata = await sharp(inputBuffer).metadata();
     if (customPercent != null) {
       newWidth = Math.round(metadata.width * (customPercent / 100));
       newHeight = Math.round(metadata.height * (customPercent / 100));
@@ -50,7 +50,6 @@ async function resizeImageBuffer(inputBuffer, resolution, endpoint) {
     resizeOptions.width = maxLowRes;
     resizeOptions.height = maxLowRes;
   } else if (resolution === 'high') {
-    const metadata = await sharp(inputBuffer).metadata();
     const isWidthShorter = metadata.width < metadata.height;
 
     if (isWidthShorter) {
@@ -81,7 +80,11 @@ async function resizeImageBuffer(inputBuffer, resolution, endpoint) {
     throw new Error('Invalid resolution parameter');
   }
 
-  const resizedBuffer = await sharp(inputBuffer).rotate().resize(resizeOptions).toBuffer();
+  let pipeline = sharp(inputBuffer).rotate().resize(resizeOptions);
+  if (metadata.format === 'jpeg') {
+    pipeline = pipeline.jpeg({ quality: 92 });
+  }
+  const resizedBuffer = await pipeline.toBuffer();
 
   const resizedMetadata = await sharp(resizedBuffer).metadata();
   return {
